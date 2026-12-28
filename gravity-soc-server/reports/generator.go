@@ -1,10 +1,13 @@
 package reports
 
 import (
+	"bytes"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"gravity-soc-server/db"
@@ -12,37 +15,37 @@ import (
 	"github.com/go-pdf/fpdf"
 )
 
-// GenerateDailyReport extrae datos de la BD y crea un informe PDF en /reports/
+// GenerateDailyReport crea el informe de hoy en ./reports y devuelve su ruta
 func GenerateDailyReport() (string, error) {
-	// 1. Obtener Estadísticas
+	contenido, err := BuildDailyReport()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll("reports", 0o750); err != nil {
+		return "", err
+	}
+	filePath := filepath.Join("reports", fmt.Sprintf("reporte_%s.pdf", time.Now().Format("20060102")))
+	if err := os.WriteFile(filePath, contenido, 0o640); err != nil {
+		return "", err
+	}
+	log.Printf("[REPORTS] Informe diario generado: %s", filePath)
+	return filePath, nil
+}
+
+// BuildDailyReport crea el PDF de hoy en memoria
+func BuildDailyReport() ([]byte, error) {
 	stats, err := db.GetDailyStats()
 	if err != nil {
-		log.Printf("[REPORTS] Error obteniendo estadísticas: %v", err)
-		return "", err
+		return nil, err
 	}
-
-	correlations, err := db.GetDailyCorrelations()
+	correlations, err := db.GetDailyCorrelations(500)
 	if err != nil {
-		log.Printf("[REPORTS] Error obteniendo correlaciones: %v", err)
-		return "", err
+		return nil, err
 	}
 
-	log.Printf("[DEBUG] Correlaciones encontradas por SQL JOIN: %d", len(correlations))
-
-	// 2. Preparar Configuración
 	hostname, _ := os.Hostname()
 	dateStr := time.Now().Format("2006-01-02")
 
-	// Crear carpeta si no existe
-	reportsDir := "./reports"
-	if err := os.MkdirAll(reportsDir, os.ModePerm); err != nil {
-		return "", err
-	}
-
-	fileName := fmt.Sprintf("reporte_%s.pdf", time.Now().Format("20060102"))
-	filePath := filepath.Join(reportsDir, fileName)
-
-	// 3. Crear PDF
 	pdf := fpdf.New("P", "mm", "A4", "")
 	pdf.AddPage()
 
@@ -56,20 +59,14 @@ func GenerateDailyReport() (string, error) {
 	pdf.CellFormat(0, 8, fmt.Sprintf("Hostname Servidor L2: %s", hostname), "", 1, "L", false, 0, "")
 	pdf.Ln(10)
 
-	// Manejo de Resiliencia: Si no hay eventos
+	// Sin eventos no se puede decir que todo este bien: puede no haber sensores
 	if stats.TotalEvents == 0 && len(correlations) == 0 {
 		pdf.SetFont("Arial", "I", 14)
-		pdf.SetTextColor(0, 128, 0) // Verde
-		pdf.CellFormat(0, 20, "SIN AMENAZAS DETECTADAS - Todo despejado.", "", 1, "C", false, 0, "")
-
-		err = pdf.OutputFileAndClose(filePath)
-		if err != nil {
-			return "", err
-		}
-		return filePath, nil
+		pdf.CellFormat(0, 20, "SIN DATOS: hoy no ha llegado ningun evento. Revise los sensores.", "", 1, "C", false, 0, "")
+		return salida(pdf)
 	}
 
-	// Resumen de Estadisticas (A falta de grafica compleja de barras, dibujamos barras simples con celdas)
+	// Resumen de Estadisticas
 	pdf.SetFont("Arial", "B", 14)
 	pdf.Cell(0, 10, "Resumen de Actividad")
 	pdf.Ln(10)
@@ -98,27 +95,47 @@ func GenerateDailyReport() (string, error) {
 		// Encabezado de la tabla
 		pdf.SetFont("Arial", "B", 12)
 		pdf.SetFillColor(200, 200, 200)
-		pdf.CellFormat(40, 10, "Hora", "1", 0, "C", true, 0, "")
-		pdf.CellFormat(60, 10, "Dominio", "1", 0, "C", true, 0, "")
-		pdf.CellFormat(40, 10, "Host Afectado", "1", 0, "C", true, 0, "")
-		pdf.CellFormat(50, 10, "Tipo de Evento", "1", 1, "C", true, 0, "")
+		for _, c := range []struct {
+			ancho  float64
+			titulo string
+		}{{38, "Primera vez"}, {62, "Dominio"}, {36, "Equipo"}, {38, "Proceso"}, {16, "Veces"}} {
+			pdf.CellFormat(c.ancho, 10, c.titulo, "1", 0, "C", true, 0, "")
+		}
+		pdf.Ln(10)
 
 		// Filas
-		pdf.SetFont("Arial", "", 10)
+		pdf.SetFont("Arial", "", 9)
+		texto := pdf.UnicodeTranslatorFromDescriptor("")
 		for _, m := range correlations {
-			pdf.CellFormat(40, 10, m.Timestamp, "1", 0, "C", false, 0, "")
-			pdf.CellFormat(60, 10, m.Domain, "1", 0, "L", false, 0, "")
-			pdf.CellFormat(40, 10, m.Host, "1", 0, "C", false, 0, "")
-			pdf.CellFormat(50, 10, m.EventType, "1", 1, "C", false, 0, "")
+			hora := m.Timestamp
+			if t, err := time.Parse(time.RFC3339, hora); err == nil {
+				hora = t.Local().Format("02/01/2006 15:04:05")
+			}
+			proceso := m.Process[strings.LastIndexAny(m.Process, `\/`)+1:]
+			pdf.CellFormat(38, 8, hora, "1", 0, "C", false, 0, "")
+			pdf.CellFormat(62, 8, texto(recorta(m.Domain, 34)), "1", 0, "L", false, 0, "")
+			pdf.CellFormat(36, 8, texto(recorta(m.Host, 19)), "1", 0, "L", false, 0, "")
+			pdf.CellFormat(38, 8, texto(recorta(proceso, 20)), "1", 0, "L", false, 0, "")
+			pdf.CellFormat(16, 8, strconv.Itoa(m.Hits), "1", 1, "C", false, 0, "")
 		}
 	}
 
-	err = pdf.OutputFileAndClose(filePath)
-	if err != nil {
-		log.Printf("[REPORTS] Error guardando PDF: %v", err)
-		return "", err
-	}
+	return salida(pdf)
+}
 
-	log.Printf("[REPORTS] Informe diario generado: %s", filePath)
-	return filePath, nil
+func salida(pdf *fpdf.Fpdf) ([]byte, error) {
+	var b bytes.Buffer
+	if err := pdf.Output(&b); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
+}
+
+// recorta deja un texto en n caracteres como mucho para que quepa en su celda
+func recorta(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-3]) + "..."
 }

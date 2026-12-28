@@ -23,6 +23,11 @@ func main() {
 	}
 	db.InitDB(dbPath)
 
+	// Sensores conocidos antes del reinicio
+	if err := correlator.LoadAgents(); err != nil {
+		log.Printf("[SENSORES] No se pudo leer la lista de sensores: %v", err)
+	}
+
 	// 2. Iniciar limpieza del cache de correlacion
 	go correlator.CleanupCache()
 

@@ -1,0 +1,93 @@
+package db
+
+import (
+	"database/sql"
+	"fmt"
+)
+
+// migraciones se aplican en orden, una sola vez. PRAGMA user_version guarda
+// cuantas se han aplicado. Nunca se edita una ya publicada: se anade otra.
+var migraciones = []string{
+	// 1: esquema de la version 2.0
+	`CREATE TABLE IF NOT EXISTS events (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		timestamp DATETIME,
+		agent_id TEXT,
+		os TEXT,
+		event_type TEXT,
+		severity TEXT,
+		source_ip TEXT,
+		destination_ip TEXT,
+		domain TEXT,
+		process_name TEXT,
+		process_guid TEXT,
+		raw_message TEXT
+	);
+	CREATE INDEX IF NOT EXISTS idx_domain ON events(domain);
+	CREATE INDEX IF NOT EXISTS idx_time ON events(timestamp);
+	CREATE INDEX IF NOT EXISTS idx_agent ON events(agent_id);
+	CREATE TABLE IF NOT EXISTS correlations (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		timestamp DATETIME,
+		domain TEXT,
+		endpoint_host TEXT,
+		endpoint_ip TEXT,
+		process_name TEXT,
+		process_guid TEXT,
+		agent_id TEXT
+	);
+	CREATE INDEX IF NOT EXISTS idx_corr_domain ON correlations(domain);
+	CREATE INDEX IF NOT EXISTS idx_corr_time ON correlations(timestamp);`,
+
+	// 2: campos que se perdian, amenazas agrupadas y sensores conocidos
+	`ALTER TABLE events ADD COLUMN source_host TEXT NOT NULL DEFAULT '';
+	ALTER TABLE events ADD COLUMN source_user TEXT NOT NULL DEFAULT '';
+	ALTER TABLE events ADD COLUMN destination_port INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE events ADD COLUMN process_id INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE events ADD COLUMN command_line TEXT NOT NULL DEFAULT '';
+	ALTER TABLE events ADD COLUMN hash_sha256 TEXT NOT NULL DEFAULT '';
+	ALTER TABLE events ADD COLUMN parent_image TEXT NOT NULL DEFAULT '';
+	ALTER TABLE events ADD COLUMN dns_query_type TEXT NOT NULL DEFAULT '';
+	ALTER TABLE events ADD COLUMN sysmon_event_id INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE correlations ADD COLUMN last_seen TEXT NOT NULL DEFAULT '';
+	ALTER TABLE correlations ADD COLUMN hits INTEGER NOT NULL DEFAULT 1;
+	UPDATE correlations SET last_seen = strftime('%Y-%m-%dT%H:%M:%SZ', timestamp) WHERE timestamp IS NOT NULL;
+	CREATE INDEX idx_corr_last ON correlations(last_seen);
+	CREATE TABLE agents (
+		agent_id TEXT PRIMARY KEY,
+		os TEXT NOT NULL,
+		hostname TEXT NOT NULL,
+		first_seen TEXT NOT NULL,
+		last_seen TEXT NOT NULL
+	);`,
+}
+
+// migrar lleva la base de datos a la ultima version sin perder datos. Cada
+// paso va en una transaccion: o se aplica entero o no se aplica.
+func migrar(d *sql.DB) error {
+	var version int
+	if err := d.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version > len(migraciones) {
+		return fmt.Errorf("la base de datos es de una version mas nueva (%d) que este programa (%d)", version, len(migraciones))
+	}
+	for i := version; i < len(migraciones); i++ {
+		tx, err := d.Begin()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(migraciones[i]); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migracion %d: %w", i+1, err)
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, i+1)); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migracion %d: %w", i+1, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("migracion %d: %w", i+1, err)
+		}
+	}
+	return nil
+}

@@ -3,215 +3,339 @@ package correlator
 import (
 	"log"
 	"os"
-	"strings"
+	"sort"
+	"strconv"
 	"sync"
 	"time"
 
 	"gravity-soc-server/db"
 	"gravity-soc-server/models"
+	"gravity-soc-server/webhook"
 )
 
-// Motor de correlacion en memoria (Ventana Temporal)
-// Mantiene un cache temporal de alertas DNS del sensor de borde (Pi2W)
-// para cruzar con eventos DNS de endpoints Windows.
+const (
+	limiteCallado = 60 * time.Second // sin senal: callado
+	limiteCaido   = 5 * time.Minute  // sin senal: caido
+	guardarAgente = 15 * time.Second // cada cuanto se escribe la senal en disco
+	maxConsultas  = 20000            // consultas DNS recordadas a la vez
+)
 
-type CacheItem struct {
-	Event    models.Event
-	Deadline time.Time
-}
+// Estados de un sensor
+const (
+	EnLinea = "online"
+	Callado = "silent"
+	Caido   = "down"
+)
 
+// AgentInfo es el estado de un sensor para la API
 type AgentInfo struct {
-	AgentID  string    `json:"agent_id"`
-	LastSeen time.Time `json:"last_seen"`
-	Silent   bool      `json:"silent"`
+	AgentID   string    `json:"agent_id"`
+	OS        string    `json:"os"`
+	Hostname  string    `json:"hostname"`
+	FirstSeen time.Time `json:"first_seen"`
+	LastSeen  time.Time `json:"last_seen"`
+	Status    string    `json:"status"`
+	Silent    bool      `json:"silent"`
 }
 
-var (
-	dnsAlertCache     = make(map[string]CacheItem)
-	agentHealthCache  = make(map[string]time.Time)
-	mu                sync.Mutex
-	healthMu          sync.Mutex
-	correlationWindow time.Duration
-)
+type agente struct {
+	db.Agent
+	guardado time.Time
+	avisado  string // ultimo estado escrito en el registro
+}
 
-func init() {
-	correlationWindow = 10 * time.Second
-	if windowStr := os.Getenv("GRAVITY_CORRELATION_WINDOW"); windowStr != "" {
-		if d, err := time.ParseDuration(windowStr); err == nil {
-			correlationWindow = d
-		}
+type consulta struct {
+	evento models.Event
+	caduca time.Time
+}
+
+// Engine cruza las alertas DNS de los sensores de borde con las consultas DNS
+// de los equipos Windows, en cualquier orden de llegada, y vigila que los
+// sensores sigan vivos.
+type Engine struct {
+	ventana   time.Duration
+	agrupar   time.Duration
+	ahora     func() time.Time
+	guardar   func(db.CorrelationRecord, time.Duration) (bool, error)
+	anotar    func(db.Agent) error
+	notificar func(webhook.Alert)
+
+	mu         sync.Mutex
+	alertas    map[string]time.Time  // dominio -> caducidad
+	consultas  map[string][]consulta // dominio -> consultas aun sin alerta
+	nConsultas int
+	agentes    map[string]*agente
+}
+
+func nuevoEngine(ventana, agrupar time.Duration) *Engine {
+	return &Engine{
+		ventana:   ventana,
+		agrupar:   agrupar,
+		ahora:     time.Now,
+		guardar:   db.SaveCorrelation,
+		anotar:    db.SaveAgent,
+		notificar: func(webhook.Alert) {},
+		alertas:   make(map[string]time.Time),
+		consultas: make(map[string][]consulta),
+		agentes:   make(map[string]*agente),
 	}
-	log.Printf("[CORRELATOR] Ventana de correlacion: %s", correlationWindow)
+}
+
+var motor = func() *Engine {
+	e := nuevoEngine(duracion("GRAVITY_CORRELATION_WINDOW", 10*time.Second), duracion("GRAVITY_DEDUP_WINDOW", time.Hour))
+	e.notificar = webhook.NewSender().Send
+	return e
+}()
+
+func duracion(variable string, defecto time.Duration) time.Duration {
+	v := os.Getenv(variable)
+	if v == "" {
+		return defecto
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		log.Printf("[CONFIG] %s=%q no es valida, se usa %s", variable, v, defecto)
+		return defecto
+	}
+	return d
 }
 
 // GetCorrelationWindow devuelve la ventana configurada (para API)
-func GetCorrelationWindow() string {
-	return correlationWindow.String()
-}
+func GetCorrelationWindow() string { return motor.ventana.String() }
 
 // GetAgentStatus devuelve el estado de todos los agentes conocidos (para API)
-func GetAgentStatus() []AgentInfo {
-	healthMu.Lock()
-	defer healthMu.Unlock()
+func GetAgentStatus() []AgentInfo { return motor.Agents() }
 
-	var agents []AgentInfo
-	for agentID, lastSeen := range agentHealthCache {
-		agents = append(agents, AgentInfo{
-			AgentID:  agentID,
-			LastSeen: lastSeen,
-			Silent:   time.Since(lastSeen) > 60*time.Second,
-		})
+// ProcessEvent evalua un evento recien llegado
+func ProcessEvent(event models.Event) { motor.Process(event) }
+
+// LoadAgents recupera los sensores conocidos antes de un reinicio, para que
+// uno que ya no vuelva se vea como caido y no como si nunca hubiera existido.
+func LoadAgents() error { return motor.cargar(db.GetAgents) }
+
+func (e *Engine) cargar(leer func() ([]db.Agent, error)) error {
+	lista, err := leer()
+	if err != nil {
+		return err
 	}
-	return agents
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, a := range lista {
+		if _, hay := e.agentes[a.ID]; !hay {
+			e.agentes[a.ID] = &agente{Agent: a, guardado: a.LastSeen, avisado: EnLinea}
+		}
+	}
+	return nil
 }
 
-// ProcessEvent evalua y enruta un evento recien llegado
-func ProcessEvent(event models.Event) {
-	// Signo de vida para CUALQUIER evento
-	healthMu.Lock()
-	agentHealthCache[event.AgentID] = time.Now()
-	healthMu.Unlock()
+func estado(sinSenal time.Duration) string {
+	switch {
+	case sinSenal > limiteCaido:
+		return Caido
+	case sinSenal > limiteCallado:
+		return Callado
+	}
+	return EnLinea
+}
 
-	if event.EventType == "agent_heartbeat" {
+// Agents devuelve los sensores ordenados por nombre
+func (e *Engine) Agents() []AgentInfo {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ahora := e.ahora()
+	lista := make([]AgentInfo, 0, len(e.agentes))
+	for _, a := range e.agentes {
+		s := estado(ahora.Sub(a.LastSeen))
+		lista = append(lista, AgentInfo{AgentID: a.ID, OS: a.OS, Hostname: a.Hostname, FirstSeen: a.FirstSeen,
+			LastSeen: a.LastSeen, Status: s, Silent: s != EnLinea})
+	}
+	sort.Slice(lista, func(i, j int) bool { return lista[i].AgentID < lista[j].AgentID })
+	return lista
+}
+
+// senal apunta que un sensor sigue vivo
+func (e *Engine) senal(ev models.Event) {
+	e.mu.Lock()
+	ahora := e.ahora()
+	a, hay := e.agentes[ev.AgentID]
+	if !hay {
+		a = &agente{Agent: db.Agent{ID: ev.AgentID, FirstSeen: ahora}, avisado: EnLinea}
+		e.agentes[ev.AgentID] = a
+	}
+	if a.avisado != EnLinea {
+		log.Printf("[SENSORES] '%s' vuelve a responder tras %v", a.ID, ahora.Sub(a.LastSeen).Round(time.Second))
+		a.avisado = EnLinea
+	}
+	a.LastSeen = ahora
+	a.OS = ev.OS
+	if ev.Source.Hostname != "" {
+		a.Hostname = ev.Source.Hostname
+	}
+	escribir := ahora.Sub(a.guardado) >= guardarAgente
+	if escribir {
+		a.guardado = ahora
+	}
+	copia := a.Agent
+	e.mu.Unlock()
+
+	if escribir {
+		if err := e.anotar(copia); err != nil {
+			log.Printf("[SENSORES] No se pudo guardar la senal de '%s': %v", copia.ID, err)
+		}
+	}
+}
+
+// Process evalua un evento recien llegado
+func (e *Engine) Process(ev models.Event) {
+	ev.AgentID = models.CanonicalAgentID(ev.AgentID)
+	e.senal(ev)
+	if ev.EventType == "agent_heartbeat" {
 		return
 	}
-
-	// Normalizacion de dominio
-	normalizedDomain := strings.TrimSpace(event.Destination.Domain)
-	normalizedDomain = strings.ToLower(normalizedDomain)
-	normalizedDomain = strings.TrimSuffix(normalizedDomain, ".")
-	event.Destination.Domain = normalizedDomain
-
-	// Logica 1: Alerta DNS desde el sensor de borde (Pi2W)
-	if event.EventType == "dns_alert" && event.Severity == "high" {
-		mu.Lock()
-		dnsAlertCache[normalizedDomain] = CacheItem{
-			Event:    event,
-			Deadline: time.Now().Add(correlationWindow),
-		}
-		mu.Unlock()
-		log.Printf("[CORRELATOR] ALERTA L1 (Borde) Indexada: dominio malicioso %s. Esperando endpoints...", normalizedDomain)
+	dominio := models.NormalizeDomain(ev.Destination.Domain)
+	if dominio == "" {
+		return
 	}
+	ev.Destination.Domain = dominio
 
-	// Logica 2: Evento DNS desde Windows Sysmon (EventID 22)
-	if event.EventType == "network_dns" && event.OS == "windows" {
-		mu.Lock()
-		cached, exists := dnsAlertCache[normalizedDomain]
-		mu.Unlock()
-
-		if exists && time.Now().Before(cached.Deadline) {
-			// === ALERTA CONSOLIDADA L2 ===
-			log.Printf("\n[!!! ALERTA CONSOLIDADA L2 !!!]")
-			log.Printf("-> Dominio malicioso '%s' detectado por sensor perimetral", normalizedDomain)
-			log.Printf("-> Endpoint origen: %s (IP: %s)", event.Source.Hostname, event.Source.IP)
-			log.Printf("-> Proceso culpable: %s (GUID: %s)", event.Process.Name, event.Process.ProcessGuid)
-			log.Printf("=====================================\n")
-
-			// Persistir correlacion en SQLite
-			err := db.InsertCorrelation(db.CorrelationRecord{
-				Timestamp:    time.Now().UTC(),
-				Domain:       normalizedDomain,
-				EndpointHost: event.Source.Hostname,
-				EndpointIP:   event.Source.IP,
-				ProcessName:  event.Process.Name,
-				ProcessGUID:  event.Process.ProcessGuid,
-				AgentID:      event.AgentID,
-			})
-			if err != nil {
-				log.Printf("[CORRELATOR] Error guardando correlacion en DB: %v", err)
+	var confirmadas []models.Event
+	e.mu.Lock()
+	ahora := e.ahora()
+	switch {
+	case ev.EventType == "dns_alert" && (ev.Severity == "high" || ev.Severity == "critical"):
+		e.alertas[dominio] = ahora.Add(e.ventana)
+		// Consultas que llegaron antes que la alerta
+		for _, c := range e.consultas[dominio] {
+			if ahora.Before(c.caduca) {
+				confirmadas = append(confirmadas, c.evento)
 			}
+		}
+		e.nConsultas -= len(e.consultas[dominio])
+		delete(e.consultas, dominio)
+	case ev.EventType == "network_dns" && ev.OS == "windows":
+		if ahora.Before(e.alertas[dominio]) {
+			confirmadas = append(confirmadas, ev)
+		} else if e.nConsultas < maxConsultas {
+			e.consultas[dominio] = append(e.consultas[dominio], consulta{ev, ahora.Add(e.ventana)})
+			e.nConsultas++
+		} else {
+			log.Printf("[CORRELATOR] Demasiadas consultas DNS a la vez: no se recuerda %s", dominio)
+		}
+	}
+	e.mu.Unlock()
 
-			// Webhook opcional (Slack, TheHive, Wazuh, sec-dashboard)
-			sendWebhook(normalizedDomain, event)
+	for _, c := range confirmadas {
+		e.confirmar(c)
+	}
+}
+
+// confirmar guarda la amenaza y avisa solo la primera vez
+func (e *Engine) confirmar(ev models.Event) {
+	cuando := e.ahora().UTC()
+	nueva, err := e.guardar(db.CorrelationRecord{
+		Timestamp:    cuando,
+		Domain:       ev.Destination.Domain,
+		EndpointHost: ev.Source.Hostname,
+		EndpointIP:   ev.Source.IP,
+		ProcessName:  ev.Process.Name,
+		ProcessGUID:  ev.Process.ProcessGuid,
+		AgentID:      ev.AgentID,
+	}, e.agrupar)
+	if err != nil {
+		// Mejor un aviso repetido que uno perdido
+		log.Printf("[CORRELATOR] Error guardando la amenaza en DB: %v", err)
+		nueva = true
+	}
+	if !nueva {
+		return
+	}
+	log.Printf("[ALERTA L2] dominio=%q equipo=%q ip=%q proceso=%q", ev.Destination.Domain, ev.Source.Hostname, ev.Source.IP, ev.Process.Name)
+	equipo := ev.Source.Hostname
+	if equipo == "" {
+		equipo = ev.AgentID
+	}
+	donde := equipo
+	if ev.Source.IP != "" {
+		donde += " (" + ev.Source.IP + ")"
+	}
+	e.notificar(webhook.Alert{
+		AlertType: "consolidated_dns_correlation",
+		Domain:    ev.Destination.Domain,
+		Endpoint:  donde,
+		Process:   ev.Process.Name,
+		Severity:  "critical",
+		Timestamp: cuando.Format(time.RFC3339),
+		Text:      "Gravity SOC: " + equipo + " ha consultado el dominio malicioso " + ev.Destination.Domain,
+	})
+}
+
+func (e *Engine) limpiar() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ahora := e.ahora()
+	for d, caduca := range e.alertas {
+		if !ahora.Before(caduca) {
+			delete(e.alertas, d)
+		}
+	}
+	for d, lista := range e.consultas {
+		// Estan en orden de llegada: basta con quitar las primeras
+		i := 0
+		for i < len(lista) && !ahora.Before(lista[i].caduca) {
+			i++
+		}
+		e.nConsultas -= i
+		if i == len(lista) {
+			delete(e.consultas, d)
+		} else if i > 0 {
+			e.consultas[d] = append([]consulta(nil), lista[i:]...)
 		}
 	}
 }
 
-// sendWebhook envia una alerta a un endpoint externo si esta configurado
-func sendWebhook(domain string, event models.Event) {
-	webhookURL := os.Getenv("GRAVITY_WEBHOOK_URL")
-	if webhookURL == "" {
-		return
-	}
-
-	// Import minimal para no anadir dependencias pesadas
-	// El webhook es un POST JSON simple
-	go func() {
-		// Construir payload manualmente para evitar importar encoding/json aqui
-		// si ya se importa en otros paquetes
-		alert := struct {
-			AlertType string `json:"alert_type"`
-			Domain    string `json:"domain"`
-			Endpoint  string `json:"endpoint"`
-			Process   string `json:"process"`
-			Severity  string `json:"severity"`
-			Timestamp string `json:"timestamp"`
-		}{
-			AlertType: "consolidated_dns_correlation",
-			Domain:    domain,
-			Endpoint:  event.Source.Hostname + " (" + event.Source.IP + ")",
-			Process:   event.Process.Name,
-			Severity:  "critical",
-			Timestamp: time.Now().UTC().Format(time.RFC3339),
+// vigilar escribe en el registro los sensores que cambian a callado o caido
+func (e *Engine) vigilar() {
+	for _, a := range e.Agents() {
+		e.mu.Lock()
+		cambia := a.Status != EnLinea && e.agentes[a.AgentID].avisado != a.Status
+		if cambia {
+			e.agentes[a.AgentID].avisado = a.Status
 		}
-
-		_ = alert // El envio real se implementaria con net/http.Post
-		log.Printf("[WEBHOOK] Alerta preparada para %s (domain=%s endpoint=%s)", webhookURL, domain, event.Source.Hostname)
-	}()
+		e.mu.Unlock()
+		if cambia {
+			log.Printf("[SENSORES] ALERTA: '%s' esta %s desde %s", a.AgentID,
+				map[string]string{Callado: "callado", Caido: "caido"}[a.Status], a.LastSeen.Local().Format("02/01 15:04:05"))
+		}
+	}
 }
 
 // CleanupCache limpia entradas antiguas periodicamente
 func CleanupCache() {
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-	for range ticker.C {
-		mu.Lock()
-		for domain, item := range dnsAlertCache {
-			if time.Now().After(item.Deadline) {
-				delete(dnsAlertCache, domain)
-			}
-		}
-		mu.Unlock()
+	for range time.Tick(2 * time.Second) {
+		motor.limpiar()
 	}
 }
 
 // StartWatchdog monitoriza caidas de agentes
 func StartWatchdog() {
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
-	for range ticker.C {
-		healthMu.Lock()
-		for agentID, lastSeen := range agentHealthCache {
-			if time.Since(lastSeen) > 60*time.Second {
-				log.Printf("\n[ALERTA CRITICA SOC]")
-				log.Printf("-> El sensor L1 '%s' NO RESPONDE.", agentID)
-				log.Printf("-> Lleva %v silencioso (Limite: 60s).", time.Since(lastSeen).Round(time.Second))
-				log.Printf("-> Posibles causas: Corte de red, caida de nodo o agente detenido.")
-				log.Printf("=====================================\n")
-				delete(agentHealthCache, agentID)
-			}
-		}
-		healthMu.Unlock()
+	for range time.Tick(15 * time.Second) {
+		motor.vigilar()
 	}
 }
 
-// StartRetentionJob ejecuta purga nocturna de eventos antiguos
+// StartRetentionJob purga cada hora los eventos antiguos
 func StartRetentionJob() {
-	retentionDays := 30
+	dias := 30
 	if d := os.Getenv("GRAVITY_RETENTION_DAYS"); d != "" {
-		if n, err := parseInt(d); err == nil && n > 0 {
-			retentionDays = n
+		if n, err := strconv.Atoi(d); err == nil && n > 0 {
+			dias = n
+		} else {
+			log.Printf("[CONFIG] GRAVITY_RETENTION_DAYS=%q no es valida, se usa %d", d, dias)
 		}
 	}
-
-	ticker := time.NewTicker(1 * time.Hour)
-	defer ticker.Stop()
-
-	// Ejecutar una vez al inicio
-	runRetention(retentionDays)
-
-	for range ticker.C {
-		runRetention(retentionDays)
+	runRetention(dias)
+	for range time.Tick(time.Hour) {
+		runRetention(dias)
 	}
 }
 
@@ -222,23 +346,6 @@ func runRetention(days int) {
 		return
 	}
 	if deleted > 0 {
-		log.Printf("[RETENTION] %d eventos purgados (> %d dias)", deleted, days)
+		log.Printf("[RETENTION] %d registros purgados (> %d dias)", deleted, days)
 	}
 }
-
-func parseInt(s string) (int, error) {
-	n := 0
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return 0, errParseInt
-		}
-		n = n*10 + int(c-'0')
-	}
-	return n, nil
-}
-
-var errParseInt = &parseErr{}
-
-type parseErr struct{}
-
-func (e *parseErr) Error() string { return "invalid integer" }

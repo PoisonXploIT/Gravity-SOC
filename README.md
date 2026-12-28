@@ -67,10 +67,10 @@ Centro de Operaciones de Seguridad (SOC) distribuido, ligero y asimetrico.
 | Ingesta | Recibe eventos via `/api/v1/events` con API key + MaxBytesReader (1MB) |
 | Persistencia | SQLite WAL con tablas `events` y `correlations` |
 | Correlacion | Empareja `dns_alert` (borde) con `network_dns` (endpoint) por dominio en ventana temporal |
-| Alertas consolidadas | Persiste en tabla `correlations` + webhook opcional |
-| Watchdog | Detecta sensores silenciosos >60s |
+| Alertas consolidadas | Agrupa las repetidas (1 h por defecto) en la tabla `correlations` + webhook opcional con reintentos |
+| Watchdog | Sensores `online`, `silent` (>60 s) o `down` (>5 min); no se olvidan al reiniciar |
 | Retencion | Purga automatica de eventos >N dias (default 30) |
-| Reportes | PDF diario via `/api/v1/reports/daily` |
+| Reportes | PDF diario, descargable en `/api/v1/reports/daily.pdf` |
 | API REST | Stats, correlaciones, eventos recientes para sec-dashboard |
 
 ## Correlacion de eventos
@@ -86,10 +86,10 @@ El motor de correlacion funciona en dos niveles:
 2. Windows endpoint hace DNS query a "botnet-server.ru" (Sysmon EventID 22)
    -> Se busca en dnsAlertCache
 
-3. Match dentro de la ventana de 10s
+3. Match dentro de la ventana de 10s, llegue antes la alerta o la consulta
    -> ALERTA CONSOLIDADA L2
-   -> Se persiste en tabla correlations
-   -> Se envia webhook si configurado
+   -> Se persiste en tabla correlations (si se repite, suma una vez mas)
+   -> La primera vez se envia el webhook, si esta configurado
 ```
 
 ### 2. Historico (SQL)
@@ -100,6 +100,7 @@ La tabla `correlations` guarda todas las alertas consolidadas con:
 - Endpoint host + IP
 - Proceso culpable + GUID
 - Agent ID
+- Ultima vez vista y numero de veces
 
 Consultable via `/api/v1/correlations` o usada en el reporte PDF diario.
 
@@ -187,7 +188,8 @@ GRAVITY_SERVER_URL=http://ip-servidor:8443/api/v1/events ./gravity-agent-linux
 | `/api/v1/stats` | GET | Estadisticas diarias + estado de agentes |
 | `/api/v1/correlations` | GET | Correlaciones confirmadas (JSON) |
 | `/api/v1/events/recent` | GET | Ultimos N eventos (default 50) |
-| `/api/v1/reports/daily` | GET | Generar reporte PDF |
+| `/api/v1/reports/daily` | GET | Generar reporte PDF en el servidor |
+| `/api/v1/reports/daily.pdf` | GET | Descargar el reporte PDF de hoy |
 
 Todas las rutas excepto `/health` requieren `X-API-Key` header si `GRAVITY_API_KEY` esta configurada.
 
@@ -212,7 +214,13 @@ curl -H "X-API-Key: tu-clave" http://servidor:8443/api/v1/events/recent?limit=10
 export GRAVITY_WEBHOOK_URL=https://sec.sammideblas.com/api/ingest
 ```
 
-Cada correlacion confirmada enviara un POST JSON con el detalle de la alerta.
+Cada amenaza nueva envia un POST JSON. Si el destino falla se reintenta hasta 3 veces (2, 10 y 30 s):
+
+```json
+{"alert_type":"consolidated_dns_correlation","domain":"malo.example","endpoint":"PC-01 (192.0.2.10)",
+ "process":"C:\\ruta\\programa.exe","severity":"critical","timestamp":"2026-01-01T10:00:00Z",
+ "text":"Gravity SOC: PC-01 ha consultado el dominio malicioso malo.example"}
+```
 
 ### Splunk HEC
 
@@ -234,7 +242,8 @@ curl -H "X-API-Key: tu-clave" http://servidor:8443/api/v1/correlations | \
 | `GRAVITY_DB_PATH` | `./gravity-soc.db` | Ruta SQLite |
 | `GRAVITY_API_KEY` | (vacio) | API key para auth |
 | `GRAVITY_CORRELATION_WINDOW` | `10s` | Ventana de correlacion |
-| `GRAVITY_RETENTION_DAYS` | `30` | Dias de retencion |
+| `GRAVITY_DEDUP_WINDOW` | `1h` | Tiempo en el que una amenaza repetida suma a la que ya existe |
+| `GRAVITY_RETENTION_DAYS` | `30` | Dias de retencion de eventos y amenazas |
 | `GRAVITY_WEBHOOK_URL` | (vacio) | Webhook para alertas |
 
 ### Agente (L1)

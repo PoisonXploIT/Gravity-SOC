@@ -2,11 +2,11 @@ package api
 
 import (
 	"encoding/json"
-	"io"
 	"log"
 	"net/http"
 	"os"
-	"strings"
+	"strconv"
+	"time"
 
 	"gravity-soc-server/correlator"
 	"gravity-soc-server/db"
@@ -22,6 +22,7 @@ func NewHandler() http.Handler {
 	mux.HandleFunc("/api/v1/events", handleEvent)
 	mux.HandleFunc("/api/v1/health", handleHealth)
 	mux.HandleFunc("/api/v1/reports/daily", handleDailyReport)
+	mux.HandleFunc("/api/v1/reports/daily.pdf", handleDailyReportPDF)
 
 	// Rutas para integracion con sec-dashboard / Splunk
 	mux.HandleFunc("/api/v1/stats", handleStats)
@@ -112,20 +113,28 @@ func handleEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 1. Guardar persistentemente en SQLite (omitir heartbeats)
+	event.AgentID = models.CanonicalAgentID(event.AgentID)
+	event.Destination.Domain = models.NormalizeDomain(event.Destination.Domain)
+	if event.Timestamp.IsZero() {
+		event.Timestamp = time.Now().UTC()
+	}
+
+	// 1. Guardar en SQLite (omitir heartbeats). Si falla se responde 503 para
+	// que el agente lo reintente: decir que todo va bien perderia el evento.
 	if event.EventType != "agent_heartbeat" {
-		err = db.InsertEvent(event)
-		if err != nil {
-			log.Printf("[DB] Error de insercion: %v", err)
+		if err := db.InsertEvent(event); err != nil {
+			log.Printf("[DB] Error de insercion, se pide reintento: %v", err)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"error":"event not stored, retry"}`))
+			return
 		}
 	}
 
 	// 2. Pasar el evento por el motor de correlacion
 	correlator.ProcessEvent(event)
 
-	// Responder al agente
 	if event.EventType != "agent_heartbeat" {
-		log.Printf("[API] Evento procesado: agent=%s type=%s domain=%s", event.AgentID, event.EventType, event.Destination.Domain)
+		log.Printf("[API] Evento procesado: agent=%q type=%q domain=%q", event.AgentID, event.EventType, event.Destination.Domain)
 	}
 
 	w.WriteHeader(http.StatusAccepted) // HTTP 202
@@ -151,10 +160,34 @@ func handleDailyReport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(map[string]string{
-		"status":  "success",
-		"message": "Reporte diario generado exitosamente",
-		"file":    filePath,
+		"status":   "success",
+		"message":  "Reporte diario generado exitosamente",
+		"file":     filePath,
+		"download": "/api/v1/reports/daily.pdf",
 	})
+}
+
+// handleDailyReportPDF genera el informe de hoy y lo devuelve como descarga
+func handleDailyReportPDF(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if !authenticate(r) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+
+	pdf, err := reports.BuildDailyReport()
+	if err != nil {
+		log.Printf("[REPORTS] Error generando el informe: %v", err)
+		http.Error(w, "Error al generar informe", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/pdf")
+	w.Header().Set("Content-Disposition", `attachment; filename="gravity-informe-`+time.Now().Format("2006-01-02")+`.pdf"`)
+	w.Header().Set("Content-Length", strconv.Itoa(len(pdf)))
+	w.Write(pdf)
 }
 
 // handleStats devuelve estadisticas diarias en JSON para sec-dashboard
@@ -203,20 +236,15 @@ func handleCorrelations(w http.ResponseWriter, r *http.Request) {
 	// Filtrar por limite query param (default 100)
 	limit := 100
 	if l := r.URL.Query().Get("limit"); l != "" {
-		if n, err := parsePositiveInt(l); err == nil && n > 0 && n <= 1000 {
+		if n, err := strconv.Atoi(l); err == nil && n > 0 && n <= 1000 {
 			limit = n
 		}
 	}
 
-	matches, err := db.GetDailyCorrelations()
+	matches, err := db.GetDailyCorrelations(limit)
 	if err != nil {
 		http.Error(w, `{"error":"db query failed"}`, http.StatusInternalServerError)
 		return
-	}
-
-	// Aplicar limite en la aplicacion
-	if len(matches) > limit {
-		matches = matches[:limit]
 	}
 
 	json.NewEncoder(w).Encode(map[string]interface{}{
@@ -241,7 +269,7 @@ func handleRecentEvents(w http.ResponseWriter, r *http.Request) {
 
 	limit := 50
 	if l := r.URL.Query().Get("limit"); l != "" {
-		if n, err := parsePositiveInt(l); err == nil && n > 0 && n <= 500 {
+		if n, err := strconv.Atoi(l); err == nil && n > 0 && n <= 500 {
 			limit = n
 		}
 	}
@@ -256,20 +284,4 @@ func handleRecentEvents(w http.ResponseWriter, r *http.Request) {
 		"total":  len(events),
 		"events": events,
 	})
-}
-
-// parsePositiveInt parsea un entero positivo desde string
-func parsePositiveInt(s string) (int, error) {
-	s = strings.TrimSpace(s)
-	n := 0
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return 0, io.ErrUnexpectedEOF
-		}
-		n = n*10 + int(c-'0')
-		if n > 100000 {
-			return 0, io.ErrUnexpectedEOF
-		}
-	}
-	return n, nil
 }

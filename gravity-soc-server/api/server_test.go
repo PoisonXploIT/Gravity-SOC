@@ -72,7 +72,7 @@ func TestHealth(t *testing.T) {
 func TestRutasExigenClave(t *testing.T) {
 	h := prepara(t)
 	rutas := map[string]string{"/api/v1/events": "POST", "/api/v1/stats": "GET", "/api/v1/correlations": "GET",
-		"/api/v1/events/recent": "GET", "/api/v1/reports/daily": "GET"}
+		"/api/v1/events/recent": "GET", "/api/v1/reports/daily": "GET", "/api/v1/reports/daily.pdf": "GET"}
 	for ruta, metodo := range rutas {
 		for _, c := range []string{"", "otra"} {
 			if w := pide(h, metodo, ruta, c, "{}"); w.Code != http.StatusUnauthorized {
@@ -132,5 +132,58 @@ func TestCorrelacionAlertaYConsulta(t *testing.T) {
 	lee(t, pide(h, "GET", "/api/v1/correlations", clave, ""), &r)
 	if r.Total != 1 || r.Correlations[0].Domain != "malo-api.invalid" || r.Correlations[0].Host != "PC-INVENTADO" {
 		t.Errorf("correlaciones: %+v", r)
+	}
+}
+
+func TestNoSePierdenCampos(t *testing.T) {
+	h := prepara(t)
+	id := 1
+	b, _ := json.Marshal(models.Event{AgentID: "sensor-win-PC", OS: "windows", EventType: "process_creation",
+		Source:      models.Source{IP: "192.0.2.10", Hostname: "PC", User: "inventado"},
+		Destination: models.Destination{IP: "192.0.2.99", Port: 443},
+		Process: models.Process{ID: 42, Name: "a.exe", CommandLine: "a.exe --x", HashSHA256: "SHA256=00",
+			ProcessGuid: "{1}", ParentImage: "padre.exe"},
+		Payload: models.Payload{SysmonEventID: &id, DNSQueryType: "A"}, RawMessage: "crudo"})
+	if w := pide(h, "POST", "/api/v1/events", clave, string(b)); w.Code != http.StatusAccepted {
+		t.Fatalf("HTTP %d", w.Code)
+	}
+	var r struct{ Events []db.RecentEvent }
+	lee(t, pide(h, "GET", "/api/v1/events/recent", clave, ""), &r)
+	e := r.Events[0]
+	if ts, err := time.Parse(time.RFC3339, e.Timestamp); err != nil || time.Since(ts) > time.Minute {
+		t.Errorf("sin fecha deberia usarse la de llegada, y es %q", e.Timestamp)
+	}
+	e.ID, e.Timestamp = 0, ""
+	quiero := db.RecentEvent{AgentID: "sensor-windows-PC", OSType: "windows", EventType: "process_creation", SourceIP: "192.0.2.10",
+		SourceHost: "PC", SourceUser: "inventado", DestinationIP: "192.0.2.99", DestinationPort: 443, ProcessName: "a.exe",
+		ProcessGUID: "{1}", ProcessID: 42, CommandLine: "a.exe --x", HashSHA256: "SHA256=00", ParentImage: "padre.exe",
+		DNSQueryType: "A", SysmonEventID: 1, RawMessage: "crudo"}
+	if e != quiero {
+		t.Errorf("\n hay    %+v\n quiero %+v", e, quiero)
+	}
+}
+
+func TestSiNoSeGuardaPideReintento(t *testing.T) {
+	h := prepara(t)
+	db.DB.Close()
+	w := pide(h, "POST", "/api/v1/events", clave, evento(t, "a1", "windows", "network_dns", "medium", "x.invalid"))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("con la base de datos cerrada responde HTTP %d", w.Code)
+	}
+}
+
+func TestListasVaciasNoSonNull(t *testing.T) {
+	h := prepara(t)
+	for _, ruta := range []string{"/api/v1/events/recent", "/api/v1/correlations"} {
+		if w := pide(h, "GET", ruta, clave, ""); strings.Contains(w.Body.String(), "null") {
+			t.Errorf("%s: %s", ruta, w.Body)
+		}
+	}
+}
+
+func TestDescargaPDF(t *testing.T) {
+	w := pide(prepara(t), "GET", "/api/v1/reports/daily.pdf", clave, "")
+	if w.Code != 200 || w.Header().Get("Content-Type") != "application/pdf" || !strings.HasPrefix(w.Body.String(), "%PDF-") {
+		t.Errorf("HTTP %d, tipo %q, %d bytes", w.Code, w.Header().Get("Content-Type"), w.Body.Len())
 	}
 }
