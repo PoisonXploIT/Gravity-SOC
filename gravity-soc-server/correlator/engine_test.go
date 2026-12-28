@@ -51,7 +51,7 @@ func alerta(d string) models.Event {
 }
 
 func consultaDe(equipo, d string) models.Event {
-	return models.Event{AgentID: "sensor-win-" + equipo, OS: "windows", EventType: "network_dns", Severity: "medium",
+	return models.Event{AgentID: "sensor-windows-" + equipo, OS: "windows", EventType: "network_dns", Severity: "medium",
 		Source: models.Source{Hostname: equipo}, Destination: models.Destination{Domain: d}}
 }
 
@@ -147,7 +147,7 @@ func TestSensorCaidoSigueEnLaLista(t *testing.T) {
 	b := nuevoBanco()
 	latido := models.Event{AgentID: "sensor-windows-PC", OS: "windows", EventType: "agent_heartbeat"}
 	b.Process(latido)
-	b.Process(consultaDe("PC", "x.invalid")) // el otro nombre del mismo sensor
+	b.Process(consultaDe("PC", "x.invalid"))
 	for _, paso := range []struct {
 		espera time.Duration
 		estado string

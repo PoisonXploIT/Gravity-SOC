@@ -64,7 +64,7 @@ Centro de Operaciones de Seguridad (SOC) distribuido, ligero y asimetrico.
 
 | Rol | Descripcion |
 |-----|-------------|
-| Ingesta | Recibe eventos via `/api/v1/events` con API key + MaxBytesReader (1MB) |
+| Ingesta | Recibe eventos via `/api/v1/events` con una clave por agente + MaxBytesReader (1MB) |
 | Persistencia | SQLite WAL con tablas `events` y `correlations` |
 | Correlacion | Empareja `dns_alert` (borde) con `network_dns` (endpoint) por dominio en ventana temporal |
 | Alertas consolidadas | Agrupa las repetidas (1 h por defecto) en la tabla `correlations` + webhook opcional con reintentos |
@@ -130,8 +130,8 @@ docker run -d \
   -p 8443:8443 \
   -v gravity-data:/app/data \
   -v gravity-reports:/app/reports \
-  -e GRAVITY_API_KEY=tu-clave-secreta \
-  gravity-soc-server
+  --name gravity gravity-soc-server
+docker exec gravity ./gravity-server clave crear agente pc-oficina
 ```
 
 ### Opcion C: Manual
@@ -157,13 +157,12 @@ Copia `.env.example` a `.env` y ajusta:
 ```bash
 # Servidor
 GRAVITY_PORT=:8443
-GRAVITY_API_KEY=tu-clave-secreta
 GRAVITY_RETENTION_DAYS=30
 GRAVITY_WEBHOOK_URL=https://hooks.slack.com/services/XXX
 
 # Agente
 GRAVITY_SERVER_URL=http://ip-del-servidor:8443/api/v1/events
-GRAVITY_API_KEY=tu-clave-secreta
+GRAVITY_API_KEY=la-clave-de-este-agente
 ```
 
 ## Ejecutar
@@ -191,21 +190,41 @@ GRAVITY_SERVER_URL=http://ip-servidor:8443/api/v1/events ./gravity-agent-linux
 | `/api/v1/reports/daily` | GET | Generar reporte PDF en el servidor |
 | `/api/v1/reports/daily.pdf` | GET | Descargar el reporte PDF de hoy |
 
-Todas las rutas excepto `/health` requieren `X-API-Key` header si `GRAVITY_API_KEY` esta configurada.
+Todas las rutas excepto `/health` requieren la cabecera `X-API-Key`. Si no hay ninguna clave, se rechaza todo.
+
+## Claves
+
+Cada agente tiene la suya, y se puede anular sin tocar las demas:
+
+```bash
+# En el equipo del servidor, con el mismo GRAVITY_DB_PATH. No hace falta reiniciarlo
+./gravity-server clave crear agente pc-oficina    # solo envia eventos, y siempre como "pc-oficina"
+./gravity-server clave crear lectura panel        # solo consulta la API
+./gravity-server clave lista
+./gravity-server clave anular pc-oficina          # deja de servir al momento
+```
+
+La clave se muestra una sola vez; en la base de datos solo queda su SHA-256. En cada agente se pone en `GRAVITY_API_KEY`. El sensor aparece con el nombre de su clave, diga lo que diga el evento.
+
+`GRAVITY_API_KEY` en el **servidor** sigue funcionando como clave maestra (envia y consulta, con cualquier nombre) para pasar de la 2.0 poco a poco. Cuando cada agente tenga la suya, quitala.
+
+La conexion todavia no va cifrada: usala solo en una red de confianza o dentro de una VPN.
 
 ## Integracion con sec-dashboard / Splunk
 
 ### Polling desde sec-dashboard
 
 ```bash
+read -rs CLAVE   # pega una clave de lectura; asi no queda en el historial
+
 # Stats del dia
-curl -H "X-API-Key: tu-clave" http://servidor:8443/api/v1/stats
+curl -H "X-API-Key: $CLAVE" http://servidor:8443/api/v1/stats
 
 # Correlaciones confirmadas
-curl -H "X-API-Key: tu-clave" http://servidor:8443/api/v1/correlations
+curl -H "X-API-Key: $CLAVE" http://servidor:8443/api/v1/correlations
 
 # Eventos recientes
-curl -H "X-API-Key: tu-clave" http://servidor:8443/api/v1/events/recent?limit=100
+curl -H "X-API-Key: $CLAVE" http://servidor:8443/api/v1/events/recent?limit=100
 ```
 
 ### Webhook a sec-dashboard
@@ -228,7 +247,7 @@ Los eventos se pueden reenviar a Splunk desde sec-dashboard o con un script:
 
 ```bash
 # Ejemplo: reenviar correlaciones a Splunk
-curl -H "X-API-Key: tu-clave" http://servidor:8443/api/v1/correlations | \
+curl -H "X-API-Key: $CLAVE" http://servidor:8443/api/v1/correlations | \
   curl -H "Authorization: Splunk TOKEN" -d @- https://splunk:8088/services/collector
 ```
 
@@ -246,7 +265,7 @@ Tras un corte de luz puede repetirse el ultimo segundo de envios. La correlacion
 |----------|---------|-------------|
 | `GRAVITY_PORT` | `:8443` | Puerto de escucha |
 | `GRAVITY_DB_PATH` | `./gravity-soc.db` | Ruta SQLite |
-| `GRAVITY_API_KEY` | (vacio) | API key para auth |
+| `GRAVITY_API_KEY` | (vacio) | Clave maestra, solo para la transicion desde la 2.0 |
 | `GRAVITY_CORRELATION_WINDOW` | `10s` | Ventana de correlacion |
 | `GRAVITY_DEDUP_WINDOW` | `1h` | Tiempo en el que una amenaza repetida suma a la que ya existe |
 | `GRAVITY_RETENTION_DAYS` | `30` | Dias de retencion de eventos y amenazas |
@@ -257,7 +276,7 @@ Tras un corte de luz puede repetirse el ultimo segundo de envios. La correlacion
 | Variable | Default | Descripcion |
 |----------|---------|-------------|
 | `GRAVITY_SERVER_URL` | `http://127.0.0.1:8443/api/v1/events` | URL del servidor L2 |
-| `GRAVITY_API_KEY` | (vacio) | API key (debe coincidir) |
+| `GRAVITY_API_KEY` | (vacio) | La clave de este agente |
 | `GRAVITY_LOG_PATH` | `/var/log/soc_alerts.log` | Log DNS (Linux) |
 | `GRAVITY_DATA_DIR` | `gravity-datos` | Carpeta de la cola y del punto de lectura. Una por agente |
 | `GRAVITY_QUEUE_MAX_MB` | `200` | Tamano maximo de la cola en disco |

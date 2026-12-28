@@ -69,15 +69,136 @@ func TestHealth(t *testing.T) {
 	}
 }
 
+var rutasLectura = []string{"/api/v1/stats", "/api/v1/correlations", "/api/v1/events/recent", "/api/v1/reports/daily", "/api/v1/reports/daily.pdf"}
+
 func TestRutasExigenClave(t *testing.T) {
 	h := prepara(t)
-	rutas := map[string]string{"/api/v1/events": "POST", "/api/v1/stats": "GET", "/api/v1/correlations": "GET",
-		"/api/v1/events/recent": "GET", "/api/v1/reports/daily": "GET", "/api/v1/reports/daily.pdf": "GET"}
-	for ruta, metodo := range rutas {
+	for _, maestra := range []string{clave, ""} { // tampoco se abre si no hay clave maestra
+		t.Setenv("GRAVITY_API_KEY", maestra)
 		for _, c := range []string{"", "otra"} {
-			if w := pide(h, metodo, ruta, c, "{}"); w.Code != http.StatusUnauthorized {
-				t.Errorf("%s con clave %q: HTTP %d", ruta, c, w.Code)
+			if w := pide(h, "POST", "/api/v1/events", c, evento(t, "a", "windows", "network_dns", "info", "x.invalid")); w.Code != http.StatusUnauthorized {
+				t.Errorf("maestra %q, events con clave %q: HTTP %d", maestra, c, w.Code)
 			}
+			for _, ruta := range rutasLectura {
+				if w := pide(h, "GET", ruta, c, ""); w.Code != http.StatusUnauthorized {
+					t.Errorf("maestra %q, %s con clave %q: HTTP %d", maestra, ruta, c, w.Code)
+				}
+			}
+			h = NewHandler() // cuenta de fallos a cero
+		}
+	}
+}
+
+func nuevaClave(t *testing.T, nombre string, rol db.Role) string {
+	t.Helper()
+	c, err := db.CreateKey(nombre, rol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestCadaClaveSoloHaceLoSuyo(t *testing.T) {
+	h := prepara(t)
+	t.Setenv("GRAVITY_API_KEY", "")
+	agente, lector := nuevaClave(t, "pc-1", db.RoleAgent), nuevaClave(t, "panel", db.RoleReader)
+	ev := evento(t, "sensor-de-otro", "windows", "network_dns", "medium", "x.invalid")
+
+	if w := pide(h, "POST", "/api/v1/events", agente, ev); w.Code != http.StatusAccepted {
+		t.Errorf("agente enviando: HTTP %d", w.Code)
+	}
+	if w := pide(h, "POST", "/api/v1/events", lector, ev); w.Code != http.StatusForbidden {
+		t.Errorf("lector enviando: HTTP %d", w.Code)
+	}
+	for _, ruta := range rutasLectura[:3] {
+		if w := pide(h, "GET", ruta, agente, ""); w.Code != http.StatusForbidden {
+			t.Errorf("agente leyendo %s: HTTP %d", ruta, w.Code)
+		}
+		if w := pide(h, "GET", ruta, lector, ""); w.Code != http.StatusOK {
+			t.Errorf("lector leyendo %s: HTTP %d", ruta, w.Code)
+		}
+	}
+
+	// No puede hacerse pasar por otro equipo
+	var r struct {
+		Total  int
+		Events []db.RecentEvent
+	}
+	lee(t, pide(h, "GET", "/api/v1/events/recent", lector, ""), &r)
+	if r.Total != 1 || r.Events[0].AgentID != "pc-1" {
+		t.Errorf("eventos: %+v", r)
+	}
+}
+
+func TestClaveAnuladaDejaDeServir(t *testing.T) {
+	h := prepara(t)
+	vieja, otra := nuevaClave(t, "pc-1", db.RoleAgent), nuevaClave(t, "pc-2", db.RoleAgent)
+	latido := evento(t, "x", "windows", "agent_heartbeat", "info", "")
+	envia := func(c string, quiero int) {
+		t.Helper()
+		if w := pide(h, "POST", "/api/v1/events", c, latido); w.Code != quiero {
+			t.Errorf("HTTP %d, se esperaba %d", w.Code, quiero)
+		}
+	}
+	envia(vieja, 202)
+	if err := db.RevokeKey("pc-1"); err != nil {
+		t.Fatal(err)
+	}
+	envia(vieja, 401)
+	envia(otra, 202)
+	envia(nuevaClave(t, "pc-1", db.RoleAgent), 202)
+	envia(vieja, 401)
+}
+
+func TestLimiteDeFallosNoAfectaALaClaveBuena(t *testing.T) {
+	h := prepara(t)
+	for i := 1; i <= maxFallos+5; i++ {
+		quiero := http.StatusUnauthorized
+		if i > maxFallos {
+			quiero = http.StatusTooManyRequests
+		}
+		if w := pide(h, "GET", "/api/v1/stats", "mala", ""); w.Code != quiero {
+			t.Fatalf("fallo %d: HTTP %d", i, w.Code)
+		}
+	}
+	if w := pide(h, "GET", "/api/v1/stats", clave, ""); w.Code != http.StatusOK {
+		t.Errorf("la clave buena recibe HTTP %d", w.Code)
+	}
+}
+
+func TestLosFallosSeOlvidan(t *testing.T) {
+	reloj := time.Now()
+	f := &fallos{ahora: func() time.Time { return reloj }}
+	for i := 0; i <= maxFallos; i++ {
+		f.apuntar("192.0.2.1")
+	}
+	if !f.apuntar("192.0.2.1") || f.apuntar("192.0.2.2") {
+		t.Error("el limite debe ser por direccion")
+	}
+	reloj = reloj.Add(ventanaFallos)
+	if f.apuntar("192.0.2.1") {
+		t.Error("el limite no se levanta")
+	}
+}
+
+func TestSiNoSePuedeComprobarLaClavePideReintento(t *testing.T) {
+	h := prepara(t)
+	c := nuevaClave(t, "pc-1", db.RoleAgent)
+	db.DB.Close()
+	if w := pide(h, "POST", "/api/v1/events", c, "{}"); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("HTTP %d: el agente descartaria o culparia a su clave", w.Code)
+	}
+}
+
+func TestSinCORSNiRutasInventadas(t *testing.T) {
+	h := prepara(t)
+	for _, c := range [][2]string{{"OPTIONS", "/api/v1/stats"}, {"GET", "/api/v1/stats"}, {"GET", "/api/v1/health"}, {"GET", "/api/v1/no-existe"}} {
+		w := pide(h, c[0], c[1], clave, "")
+		if v := w.Header().Get("Access-Control-Allow-Origin"); v != "" {
+			t.Errorf("%s %s permite %q", c[0], c[1], v)
+		}
+		if c[1] == "/api/v1/no-existe" && w.Code != http.StatusNotFound {
+			t.Errorf("una ruta que no existe responde %d", w.Code)
 		}
 	}
 }

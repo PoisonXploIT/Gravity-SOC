@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"os"
 	"time"
 
 	"gravity-soc-server/models"
@@ -26,6 +27,13 @@ func inicioDelDia(ahora time.Time) time.Time {
 
 // InitDB abre la base de datos y la pone al dia
 func InitDB(filepath string) {
+	// Se crea antes para que solo pueda leerla el usuario del servidor
+	if f, err := os.OpenFile(filepath, os.O_CREATE|os.O_RDWR, 0o600); err != nil {
+		log.Fatalf("Error abriendo DB: %v", err)
+	} else {
+		f.Close()
+	}
+
 	var err error
 	DB, err = sql.Open("sqlite", filepath+"?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)")
 	if err != nil {
@@ -38,7 +46,7 @@ func InitDB(filepath string) {
 	if err := migrar(DB); err != nil {
 		log.Fatalf("Error preparando la DB: %v", err)
 	}
-	log.Println("[DB] SQLite (WAL) inicializada. Tablas: events, correlations, agents")
+	log.Println("[DB] SQLite (WAL) inicializada. Tablas: events, correlations, agents, api_keys")
 }
 
 // InsertEvent guarda un evento individual

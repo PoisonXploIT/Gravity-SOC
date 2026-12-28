@@ -187,7 +187,6 @@ func (e *Engine) senal(ev models.Event) {
 
 // Process evalua un evento recien llegado
 func (e *Engine) Process(ev models.Event) {
-	ev.AgentID = models.CanonicalAgentID(ev.AgentID)
 	e.senal(ev)
 	if ev.EventType == "agent_heartbeat" {
 		return

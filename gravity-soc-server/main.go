@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"gravity-soc-server/api"
 	"gravity-soc-server/correlator"
@@ -12,16 +16,16 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 {
+		os.Exit(comando(os.Args[1:], os.Stdout, os.Stderr))
+	}
+
 	log.Println("===============================================")
 	log.Println("GRAVITY SOC SERVER (Cerebro L2)")
 	log.Println("===============================================")
 
 	// 1. Inicializar base de datos (WAL)
-	dbPath := os.Getenv("GRAVITY_DB_PATH")
-	if dbPath == "" {
-		dbPath = "./gravity-soc.db"
-	}
-	db.InitDB(dbPath)
+	db.InitDB(rutaDB())
 
 	// Sensores conocidos antes del reinicio
 	if err := correlator.LoadAgents(); err != nil {
@@ -43,23 +47,30 @@ func main() {
 		port = ":8443"
 	}
 
-	// 6. Levantar API
-	go api.StartServer(port)
-
-	// Mostrar configuracion
-	apiKey := os.Getenv("GRAVITY_API_KEY")
 	webhookURL := os.Getenv("GRAVITY_WEBHOOK_URL")
 	log.Printf("[CONFIG] Puerto: %s", port)
-	log.Printf("[CONFIG] API Key: %v", apiKey != "")
 	log.Printf("[CONFIG] Webhook: %v", webhookURL != "")
-	log.Printf("[CONFIG] Endpoints: /api/v1/events | /api/v1/stats | /api/v1/correlations | /api/v1/events/recent | /api/v1/health")
+	avisarClaves()
+
+	// 6. Levantar API
+	servidor := api.NewServer(port)
+	go func() {
+		if err := servidor.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("[API] No se puede escuchar en %s: %v", port, err)
+		}
+	}()
 
 	// Mantener vivo hasta señal de apagado
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 	<-sigs
 
-	log.Println("\n[INFO] Apagando el Cerebro L2 ordenadamente...")
+	log.Println("[INFO] Apagando el Cerebro L2 ordenadamente...")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := servidor.Shutdown(ctx); err != nil {
+		log.Printf("[API] Se cierran conexiones a medias: %v", err)
+	}
 	db.DB.Close()
 	log.Println("Base de datos sincronizada y cerrada.")
 }

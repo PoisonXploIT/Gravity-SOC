@@ -60,6 +60,18 @@ var migraciones = []string{
 		first_seen TEXT NOT NULL,
 		last_seen TEXT NOT NULL
 	);`,
+
+	// 3: una clave por agente o lector. Solo se guarda su SHA-256.
+	`CREATE TABLE api_keys (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL,
+		role TEXT NOT NULL CHECK (role IN ('agente', 'lectura')),
+		hash TEXT NOT NULL UNIQUE,
+		created_at TEXT NOT NULL,
+		last_used TEXT NOT NULL DEFAULT '',
+		revoked_at TEXT NOT NULL DEFAULT ''
+	);
+	CREATE UNIQUE INDEX idx_key_activa ON api_keys(name) WHERE revoked_at = '';`,
 }
 
 // migrar lleva la base de datos a la ultima version sin perder datos. Cada
