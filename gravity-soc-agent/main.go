@@ -5,12 +5,16 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
+	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
 	"gravity-soc-agent/collector"
 	"gravity-soc-agent/models"
+	"gravity-soc-agent/queue"
 	"gravity-soc-agent/sender"
 	"gravity-soc-agent/tailer"
 )
@@ -42,74 +46,76 @@ func main() {
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 
-	// Canal interno para pasar eventos (Buffer de 1000 eventos en RAM)
-	eventsChan := make(chan models.Event, 1000)
+	hostname, err := os.Hostname()
+	if err != nil || hostname == "" {
+		hostname = "unknown"
+	}
+	agentID := "sensor-" + runtime.GOOS + "-" + hostname
 
-	// === LÓGICA DE SENSORES MULTIPLATAFORMA ===
+	// Los eventos esperan en disco hasta que el servidor los confirma
+	dataDir := os.Getenv("GRAVITY_DATA_DIR")
+	if dataDir == "" {
+		dataDir = "gravity-datos"
+	}
+	maxMB := 200
+	if v := os.Getenv("GRAVITY_QUEUE_MAX_MB"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			maxMB = n
+		} else {
+			log.Printf("[CONFIG] GRAVITY_QUEUE_MAX_MB=%q no es valida, se usa %d", v, maxMB)
+		}
+	}
+	cola, err := queue.Open(filepath.Join(dataDir, "cola"), int64(maxMB)<<20)
+	if err != nil {
+		log.Fatalf("[CRITICAL] No se puede usar la carpeta de datos %s: %v", dataDir, err)
+	}
+
+	serverURL := os.Getenv("GRAVITY_SERVER_URL")
+	if serverURL == "" {
+		serverURL = "http://127.0.0.1:8443/api/v1/events"
+		log.Printf("[WARNING] GRAVITY_SERVER_URL no configurada. Usando %s", serverURL)
+	}
+
+	var tareas sync.WaitGroup
+	lanzar := func(f func()) {
+		tareas.Add(1)
+		go func() { defer tareas.Done(); f() }()
+	}
+
 	log.Printf("Plataforma detectada: %s_%s", runtime.GOOS, runtime.GOARCH)
-
 	if runtime.GOOS == "windows" {
-		// Sensor Endpoint L1 (Windows): Sysmon ETW
-		go collector.StartSysmonCollector(ctx, eventsChan)
+		lanzar(func() {
+			collector.StartSysmonCollector(ctx, dataDir, hostname, func(e []models.Event) error {
+				if err := cola.Push(e...); err != nil {
+					return err
+				}
+				return cola.Sync()
+			})
+		})
 	} else {
-		// Sensor de Borde L1 (Pi2W): Parseo de logs DNS
 		logFilePath := os.Getenv("GRAVITY_LOG_PATH")
 		if logFilePath == "" {
 			logFilePath = "/var/log/soc_alerts.log"
 		}
-		go tailer.StartUnboundTailer(ctx, logFilePath, eventsChan)
+		lanzar(func() {
+			tailer.Run(ctx, logFilePath, agentID, func(e models.Event) error { return cola.Push(e) })
+		})
 	}
-
-	var hostname string
-	hostname, err := os.Hostname()
-	if err != nil || hostname == "" {
-		if runtime.GOOS == "windows" {
-			hostname = "win-unknown"
-		} else {
-			hostname = "linux-unknown"
-		}
-	}
-	agentID := "sensor-" + runtime.GOOS + "-" + hostname
-
-	go func() {
-		ticker := time.NewTicker(30 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				evt := models.Event{
-					Timestamp:  time.Now().UTC(),
-					AgentID:    agentID,
-					OS:         runtime.GOOS,
-					EventType:  "agent_heartbeat",
-					Severity:   "info",
-					RawMessage: "heartbeat_ping",
-					Source:     models.Source{Hostname: hostname},
-				}
-				select {
-				case eventsChan <- evt:
-				default:
-					log.Println("[WARNING] Canal interno lleno. Descartando heartbeat.")
-				}
-			}
-		}
-	}()
-
-	// === LÓGICA DE ENVÍO ===
-	// Lanzar Sender para enviar a la Pi 5 en L2
-	pi5ServerURL := os.Getenv("GRAVITY_SERVER_URL")
-	if pi5ServerURL == "" {
-		log.Println("[WARNING] GRAVITY_SERVER_URL no configurada. Usando http://127.0.0.1:8443/api/v1/events")
-		pi5ServerURL = "http://127.0.0.1:8443/api/v1/events"
-	}
-	go sender.StartHTTPSender(ctx, pi5ServerURL, eventsChan)
+	lanzar(func() { sender.Run(ctx, serverURL, cola) })
+	lanzar(func() {
+		sender.Heartbeats(ctx, serverURL, 30*time.Second, func() models.Event {
+			return models.Event{Timestamp: time.Now().UTC(), AgentID: agentID, OS: runtime.GOOS, EventType: "agent_heartbeat",
+				Severity: "info", RawMessage: "heartbeat_ping", Source: models.Source{Hostname: hostname}}
+		})
+	})
 
 	// Esperar terminación
 	<-sigs
 	log.Println("Señal de apagado recibida. Cerrando agente...")
 	cancel()
-	time.Sleep(200 * time.Millisecond) // Margen de cierre
+	tareas.Wait()
+	if err := cola.Close(); err != nil {
+		log.Printf("[WARNING] Error cerrando la cola: %v", err)
+	}
 	log.Println("Apagado completo. Adiós.")
 }

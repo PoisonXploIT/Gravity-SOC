@@ -30,16 +30,15 @@
 
     <!-- EVENT ID 22: DNS Query -->
     <DnsQuery onmatch="exclude">
-      <!-- Descartamos telemetría intrínseca y navegación web normal -->
+      <!-- Descartamos telemetría intrínseca. Los navegadores SÍ se registran: es por donde
+           suele llegar un dominio malicioso. Ojo: si el navegador usa DNS cifrado (DoH),
+           sus consultas no pasan por Windows y Sysmon no las ve. -->
       <QueryName condition="end with">.microsoft.com</QueryName>
       <QueryName condition="end with">.windowsupdate.com</QueryName>
       <QueryName condition="end with">.azure.com</QueryName>
       <QueryName condition="end with">.msn.com</QueryName>
       <QueryName condition="end with">.bing.com</QueryName>
       <QueryName condition="is">localhost</QueryName>
-      <Image condition="end with">chrome.exe</Image>
-      <Image condition="end with">firefox.exe</Image>
-      <Image condition="end with">msedge.exe</Image>
       <Image condition="begin with">C:\Program Files\Windows Defender\</Image>
     </DnsQuery>
 

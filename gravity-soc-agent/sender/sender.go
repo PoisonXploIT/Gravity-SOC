@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -11,87 +12,103 @@ import (
 	"time"
 
 	"gravity-soc-agent/models"
+	"gravity-soc-agent/queue"
 )
 
-// StartHTTPSender lee eventos del canal de RAM y los envía a la base L2
-func StartHTTPSender(ctx context.Context, serverURL string, inChan <-chan models.Event) {
-	// Cliente HTTP optimizado para reutilizar conexiones (Keep-Alive)
-	client := &http.Client{
-		Timeout: 5 * time.Second,
-		// Transport: AQUÍ SE CONFIGURA EL mTLS más adelante (tls.Config)
+const maxEspera = 30 * time.Second
+
+func cliente() *http.Client {
+	return &http.Client{
+		Timeout: 10 * time.Second,
+		// Seguir una redireccion convertiria el POST en GET y daria por
+		// entregado un evento que no ha llegado.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+}
 
-	log.Printf("Sender HTTP activo hacia: %s", serverURL)
+func enviar(ctx context.Context, c *http.Client, url string, cuerpo []byte) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(cuerpo))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if clave := os.Getenv("GRAVITY_API_KEY"); clave != "" {
+		req.Header.Set("X-API-Key", clave)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	return resp.StatusCode, nil
+}
 
+// invalido dice si el servidor rechaza el evento por su contenido. Solo
+// entonces se descarta: con una clave mala o una direccion equivocada los
+// eventos esperan en la cola hasta que se corrija.
+func invalido(codigo int) bool {
+	return codigo == http.StatusBadRequest || codigo == http.StatusRequestEntityTooLarge || codigo == http.StatusUnprocessableEntity
+}
+
+// Run envia los eventos de la cola, en orden, hasta que se cancele ctx
+func Run(ctx context.Context, url string, q *queue.Queue) {
+	c := cliente()
+	log.Printf("Sender HTTP activo hacia: %s", url)
+
+	espera, fallos := time.Second, 0
 	for {
+		b, err := q.Next(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		codigo := 0
+		if err == nil {
+			codigo, err = enviar(ctx, c, url, b)
+			if err == nil && (codigo < 200 || codigo > 299) {
+				err = fmt.Errorf("L2 responde HTTP %d", codigo)
+			}
+		}
+		if err == nil || invalido(codigo) {
+			if err != nil {
+				log.Printf("[WARNING] %v: el evento no es valido y se descarta", err)
+			} else if fallos > 0 {
+				log.Printf("[SENDER] Conexion con L2 recuperada tras %d intento(s)", fallos)
+			}
+			if err := q.Ack(); err != nil {
+				log.Printf("[WARNING] No se pudo guardar la posicion de la cola: %v", err)
+			}
+			espera, fallos = time.Second, 0
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		fallos++
+		log.Printf("[WARNING] No se pudo enviar (%v). Los eventos esperan en disco; nuevo intento en %v", err, espera)
 		select {
 		case <-ctx.Done():
 			return
-		case event := <-inChan:
-			payloadBytes, err := json.Marshal(event)
-			if err != nil {
-				log.Printf("Error serializando JSON de evento: %v", err)
-				continue
-			}
+		case <-time.After(espera):
+		}
+		espera = min(espera*2, maxEspera)
+	}
+}
 
-			// Bucle de reintento local con Backoff Exponencial
-			backoff := 1 * time.Second
-			maxBackoff := 60 * time.Second
-
-			for {
-				// Recrear buffer en cada intento (el anterior fue consumido por client.Do)
-				req, err := http.NewRequestWithContext(ctx, "POST", serverURL, bytes.NewBuffer(payloadBytes))
-				if err != nil {
-					break // Error irrecuperable de creación de petición, descartar
-				}
-				req.Header.Set("Content-Type", "application/json")
-				if apiKey := os.Getenv("GRAVITY_API_KEY"); apiKey != "" {
-					req.Header.Set("X-API-Key", apiKey)
-				}
-
-				resp, err := client.Do(req)
-				if err != nil {
-					log.Printf("[WARNING] Fallo de conexión a L2 (%v). Reintentando en %v...", err, backoff)
-					select {
-					case <-ctx.Done():
-						return
-					case <-time.After(backoff):
-						// Exponencial
-						backoff *= 2
-						if backoff > maxBackoff {
-							backoff = maxBackoff
-						}
-						continue
-					}
-				}
-
-				statusCode := resp.StatusCode
-
-				// Drenar el body completamente para asegurar reutilización de conexión
-				_, _ = io.Copy(io.Discard, resp.Body)
-				resp.Body.Close()
-
-				if statusCode >= 200 && statusCode <= 299 {
-					log.Printf("[+] Evento enviado a L2: type=%s | Status: %d", event.EventType, statusCode)
-					break // Salir del bucle de reintento, éxito
-				} else if statusCode >= 400 && statusCode <= 499 {
-					log.Printf("[WARNING] L2 rechazó permanentemente (Status: %d). EVENTO DESCARTADO.", statusCode)
-					break // Descartar evento
-				} else {
-					// 5xx u otros temporales: forzar backoff
-					log.Printf("[WARNING] L2 respondió con error temporal: %d. Reintentando en %v...", statusCode, backoff)
-					select {
-					case <-ctx.Done():
-						return
-					case <-time.After(backoff):
-						backoff *= 2
-						if backoff > maxBackoff {
-							backoff = maxBackoff
-						}
-						continue
-					}
-				}
-			}
+// Heartbeats envia una senal de vida cada cierto tiempo. No pasa por la cola:
+// una senal atrasada no sirve de nada.
+func Heartbeats(ctx context.Context, url string, cada time.Duration, crear func() models.Event) {
+	c := cliente()
+	t := time.NewTicker(cada)
+	defer t.Stop()
+	for {
+		if b, err := json.Marshal(crear()); err == nil {
+			_, _ = enviar(ctx, c, url, b) // si falla, Run ya lo cuenta en el registro
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
 		}
 	}
 }

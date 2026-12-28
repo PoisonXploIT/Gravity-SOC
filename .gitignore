@@ -24,3 +24,6 @@ reports/*.pdf
 # Pruebas
 *.test
 coverage*.out
+
+# Cola y punto de lectura del agente
+gravity-datos/

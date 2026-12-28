@@ -45,19 +45,19 @@ Centro de Operaciones de Seguridad (SOC) distribuido, ligero y asimetrico.
 |-----|-------------|
 | Sensor de host | Lee eventos de Sysmon via `wevtutil` (sin CGO) |
 | EventIDs cubiertos | 1 (process create), 3 (network), 8 (remote thread), 11 (file), 12/13 (registry), 22 (DNS) |
-| Normalizacion | UTF-16 a UTF-8, filtrado ASCII, dominios en lowercase |
-| Checkpoint | `.gravity-checkpoint` con escritura atomica (temp + rename) |
-| Envio | HTTP POST con backoff exponencial (1s a 60s), API key header |
+| Normalizacion | UTF-16 a UTF-8 (conserva acentos), dominios en lowercase |
+| Checkpoint | `gravity-datos/sysmon.checkpoint`; solo avanza cuando los eventos estan en disco. Lee por lotes, sin saltos en rafagas, y detecta si vacian el registro |
+| Envio | Cola en disco + HTTP POST con backoff exponencial (1s a 30s), API key header |
 | Requiere | Sysmon instalado + permisos de administrador |
 
 ### Agent L1 - Linux/Raspberry Pi (Network Sensor)
 
 | Rol | Descripcion |
 |-----|-------------|
-| Sensor de borde | Tails log DNS (Unbound o formato DNS_ALERT) |
+| Sensor de borde | Tails log DNS (Unbound, Pi-hole/dnsmasq o formato DNS_ALERT) |
 | Deteccion | Regex para IPv4 e IPv6, tipos A/AAAA/TXT/CNAME/PTR/MX/SRV/HTTPS/ANY |
-| Alertas | Marca `dns_alert` severity=high para dominios maliciosos |
-| Envio | HTTP POST con backoff exponencial, API key header |
+| Alertas | Marca `dns_alert` severity=high en las lineas `DNS_ALERT <ip> <dominio> <tipo>` (tambien `client= domain= type=`). Las escribe otro programa: el agente no decide que dominio es malicioso |
+| Envio | Cola en disco + HTTP POST con backoff exponencial, API key header |
 | Requiere | Log DNS accesible (Unbound, Pi-hole, dns-spy) |
 
 ### Server L2 (Cerebro Correlador)
@@ -232,6 +232,12 @@ curl -H "X-API-Key: tu-clave" http://servidor:8443/api/v1/correlations | \
   curl -H "Authorization: Splunk TOKEN" -d @- https://splunk:8088/services/collector
 ```
 
+### Si el servidor no responde
+
+Los eventos esperan en `gravity-datos/cola` y se envian en orden cuando vuelve, aunque el agente se reinicie. Con una clave mala (401) tambien esperan: solo se descartan los que el servidor declara invalidos (400, 413, 422). Con la cola llena, el agente de Windows deja de leer Sysmon y sigue despues; el de Linux pierde las lineas nuevas y lo cuenta en su registro.
+
+Tras un corte de luz puede repetirse el ultimo segundo de envios. La correlacion usa la hora de llegada: lo que llega con retraso se guarda, pero puede no correlacionarse.
+
 ## Variables de entorno
 
 ### Servidor (L2)
@@ -253,6 +259,8 @@ curl -H "X-API-Key: tu-clave" http://servidor:8443/api/v1/correlations | \
 | `GRAVITY_SERVER_URL` | `http://127.0.0.1:8443/api/v1/events` | URL del servidor L2 |
 | `GRAVITY_API_KEY` | (vacio) | API key (debe coincidir) |
 | `GRAVITY_LOG_PATH` | `/var/log/soc_alerts.log` | Log DNS (Linux) |
+| `GRAVITY_DATA_DIR` | `gravity-datos` | Carpeta de la cola y del punto de lectura. Una por agente |
+| `GRAVITY_QUEUE_MAX_MB` | `200` | Tamano maximo de la cola en disco |
 
 ## Requisitos
 

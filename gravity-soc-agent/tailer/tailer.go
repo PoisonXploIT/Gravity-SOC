@@ -3,7 +3,7 @@ package tailer
 import (
 	"context"
 	"log"
-	"os"
+	"net"
 	"regexp"
 	"strings"
 	"time"
@@ -13,38 +13,56 @@ import (
 	"github.com/nxadm/tail"
 )
 
-// Tip: Las expresiones regulares compiladas fuera del loop evitan que la CPU ARM
-// despilfarre ciclos compilando el patrón en cada nueva línea del log. Son ultra-rápidas.
+// Unbound: "info: 192.0.2.10 ejemplo.com. A IN"
+var unboundRegex = regexp.MustCompile(`(?i)(?:info:\s+)?([0-9a-fA-F:.]+)\s+([a-zA-Z0-9._-]+?)\.?\s+([A-Z0-9]+)\s+IN\b`)
 
-// unboundRegex busca patrones estándar: info: 192.168.1.50 example.com. A IN
-var unboundRegex = regexp.MustCompile(`(?i)(?:info:\s+)?([0-9a-fA-F:.]+)\s+([a-zA-Z0-9._-]+?)\.?\s+([A-Z0-9]+)\s+IN`)
-var dnsSpyRegex = regexp.MustCompile(`(?i)DNS_ALERT.*?([0-9a-fA-F:.]+).*?([a-zA-Z0-9._-]+).*?(A|AAAA|TXT|CNAME|PTR|MX|SRV|HTTPS|ANY)`)
+// Pi-hole y dnsmasq: "dnsmasq[123]: query[A] ejemplo.com from 192.0.2.10"
+var dnsmasqRegex = regexp.MustCompile(`\bquery\[(?:type=)?([A-Za-z0-9]+)\] (\S+) from ([0-9a-fA-F:.]+)`)
+
+var tiposDNS = map[string]bool{"A": true, "AAAA": true, "TXT": true, "CNAME": true, "PTR": true, "MX": true, "SRV": true,
+	"HTTPS": true, "SVCB": true, "NS": true, "SOA": true, "CAA": true, "ANY": true, "NULL": true}
+
+// parseAlerta lee una linea DNS_ALERT palabra a palabra, en cualquier orden y
+// con o sin "clave=": "DNS_ALERT 192.0.2.10 malo.com A" o
+// "DNS_ALERT client=192.0.2.10 domain=malo.com type=A".
+func parseAlerta(text string) (ip, domain, qType string) {
+	_, resto, _ := strings.Cut(text, "DNS_ALERT")
+	for _, p := range strings.Fields(resto) {
+		p = strings.Trim(p, `[](),;"'`)
+		if _, v, ok := strings.Cut(p, "="); ok {
+			p = strings.Trim(v, `"'`)
+		}
+		switch {
+		case net.ParseIP(p) != nil:
+			if ip == "" {
+				ip = p
+			}
+		case tiposDNS[strings.ToUpper(p)]:
+			if qType == "" {
+				qType = strings.ToUpper(p)
+			}
+		case strings.Contains(strings.Trim(p, "."), "."):
+			if domain == "" {
+				domain = p
+			}
+		}
+	}
+	return ip, domain, qType
+}
 
 // parseLine convierte una linea de log DNS en un evento. Devuelve false si la
 // linea no tiene IP, dominio y tipo de consulta.
 func parseLine(text, agentID string, now time.Time) (models.Event, bool) {
-	var ip, domain, qType, severity, eventType string
+	var ip, domain, qType string
+	severity, eventType := "info", "network_dns"
 
-	// Intentamos primero con la alerta de gravedad alta (dns-spy)
 	if strings.Contains(text, "DNS_ALERT") {
-		matches := dnsSpyRegex.FindStringSubmatch(text)
-		if len(matches) >= 4 {
-			ip = matches[1]
-			domain = matches[2]
-			qType = strings.ToUpper(matches[3])
-			severity = "high"
-			eventType = "dns_alert"
-		}
-	} else {
-		// Evaluamos toda linea restante como trafico general de DNS (unbound)
-		matches := unboundRegex.FindStringSubmatch(text)
-		if len(matches) >= 4 {
-			ip = matches[1]
-			domain = matches[2]
-			qType = strings.ToUpper(matches[3])
-			severity = "info"
-			eventType = "network_dns"
-		}
+		severity, eventType = "high", "dns_alert"
+		ip, domain, qType = parseAlerta(text)
+	} else if m := dnsmasqRegex.FindStringSubmatch(text); m != nil {
+		ip, domain, qType = m[3], m[2], strings.ToUpper(m[1])
+	} else if m := unboundRegex.FindStringSubmatch(text); m != nil {
+		ip, domain, qType = m[1], m[2], strings.ToUpper(m[3])
 	}
 
 	// Normalizar dominio para coincidir con la correlacion de L2
@@ -67,9 +85,8 @@ func parseLine(text, agentID string, now time.Time) (models.Event, bool) {
 	}, true
 }
 
-// StartUnboundTailer lee un archivo de log línea a línea sin bloquear y emite structs JSON
-func StartUnboundTailer(ctx context.Context, filepath string, outChan chan<- models.Event) {
-	// Configuración de Tail robusta: sigue rotaciones, no falla si el archivo no existe aún
+// Run sigue el log DNS linea a linea y entrega un evento por consulta
+func Run(ctx context.Context, filepath, agentID string, emitir func(models.Event) error) {
 	t, err := tail.TailFile(filepath, tail.Config{
 		Follow:    true,
 		ReOpen:    true,
@@ -77,36 +94,32 @@ func StartUnboundTailer(ctx context.Context, filepath string, outChan chan<- mod
 		Location:  &tail.SeekInfo{Offset: 0, Whence: 2}, // Empezar directamente al EOF
 	})
 	if err != nil {
-		log.Printf("[ERROR] Fallo al iniciar tail en %s: %v. El sensor de log no enviará datos.", filepath, err)
+		log.Printf("[ERROR] Fallo al iniciar tail en %s: %v. El sensor de log no enviara datos.", filepath, err)
 		return
 	}
+	defer t.Stop()
+	log.Printf("Sensor L1 (Tail) escuchando %s", filepath)
 
-	hostname, err := os.Hostname()
-	if err != nil || hostname == "" {
-		hostname = "linux-unknown"
-	}
-	agentID := "sensor-linux-" + hostname
-
-	log.Printf("Sensor L1 (Tail) escuchando log volátil en %s", filepath)
-
+	perdidos := 0
 	for {
 		select {
 		case <-ctx.Done():
-			t.Stop()
 			return
-		case line := <-t.Lines:
-			if line.Err != nil || line.Text == "" {
+		case line, ok := <-t.Lines:
+			if !ok {
+				log.Printf("[ERROR] Se ha dejado de leer %s: %v", filepath, t.Err())
+				return
+			}
+			if line.Err != nil {
 				continue
 			}
-
-			// Si la linea tiene los datos necesarios, montamos y mandamos el evento
-			if event, ok := parseLine(line.Text, agentID, time.Now().UTC()); ok {
-				// Al canal de memoria concurrente (Cero bloqueo)
-				select {
-				case outChan <- event:
-				default:
-					// Ignoramos o logueamos warning para no bloquear el bucle del tailer
-					log.Printf("[WARNING] Canal interno lleno. Descartando evento de dns_tailer.")
+			event, ok := parseLine(line.Text, agentID, time.Now().UTC())
+			if !ok {
+				continue
+			}
+			if err := emitir(event); err != nil {
+				if perdidos++; perdidos == 1 || perdidos%1000 == 0 {
+					log.Printf("[WARNING] Evento DNS perdido (%d en total): %v", perdidos, err)
 				}
 			}
 		}
