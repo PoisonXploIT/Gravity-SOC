@@ -72,6 +72,43 @@ var migraciones = []string{
 		revoked_at TEXT NOT NULL DEFAULT ''
 	);
 	CREATE UNIQUE INDEX idx_key_activa ON api_keys(name) WHERE revoked_at = '';`,
+
+	// 4: interfaz web. agent_signal apunta en que tramos de 10 minutos hubo
+	// senal de cada sensor, para poder ver los huecos.
+	`ALTER TABLE correlations ADD COLUMN status TEXT NOT NULL DEFAULT 'nueva';
+	CREATE INDEX idx_corr_status ON correlations(status, last_seen);
+	CREATE INDEX idx_event_process ON events(process_guid);
+	CREATE TABLE alert_notes (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		alert_id INTEGER NOT NULL,
+		timestamp TEXT NOT NULL,
+		user TEXT NOT NULL,
+		status TEXT NOT NULL,
+		note TEXT NOT NULL
+	);
+	CREATE INDEX idx_note_alert ON alert_notes(alert_id);
+	CREATE TABLE agent_signal (
+		agent_id TEXT NOT NULL,
+		slot INTEGER NOT NULL,
+		PRIMARY KEY (agent_id, slot)
+	) WITHOUT ROWID;
+	CREATE TABLE users (
+		name TEXT PRIMARY KEY,
+		password TEXT NOT NULL,
+		created_at TEXT NOT NULL
+	);
+	CREATE TABLE sessions (
+		hash TEXT PRIMARY KEY,
+		user TEXT NOT NULL,
+		expires_at TEXT NOT NULL
+	);
+	CREATE TABLE audit (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		timestamp TEXT NOT NULL,
+		user TEXT NOT NULL,
+		action TEXT NOT NULL,
+		detail TEXT NOT NULL
+	);`,
 }
 
 // migrar lleva la base de datos a la ultima version sin perder datos. Cada

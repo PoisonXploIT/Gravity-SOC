@@ -1,0 +1,388 @@
+// Interfaz de Gravity SOC. Sin dependencias y sin innerHTML: lo que llega de
+// los equipos vigilados se pinta siempre como texto.
+
+const $ = id => document.getElementById(id);
+const main = $('contenido');
+const SVG = 'http://www.w3.org/2000/svg';
+const TRAMO = 600; // segundos: el mismo que db.SlotSeconds
+
+function pon(el, atributos, hijos) {
+  for (const [k, v] of Object.entries(atributos || {})) {
+    if (v === false || v == null) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'value') el.value = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  el.append(...hijos.flat(Infinity).filter(x => x != null && x !== false));
+  return el;
+}
+const h = (tag, atributos, ...hijos) => pon(document.createElement(tag), atributos, hijos);
+const s = (tag, atributos, ...hijos) => pon(document.createElementNS(SVG, tag), atributos, hijos);
+
+const N = new Intl.NumberFormat('es-ES');
+const dosCifras = { hour: '2-digit', minute: '2-digit' };
+const fHora = new Intl.DateTimeFormat('es-ES', dosCifras);
+const fDia = new Intl.DateTimeFormat('es-ES', { day: 'numeric', month: 'short', ...dosCifras });
+const fLarga = new Intl.DateTimeFormat('es-ES', { day: 'numeric', month: 'short', year: 'numeric', ...dosCifras, second: '2-digit' });
+const fSegundos = new Intl.DateTimeFormat('es-ES', { ...dosCifras, second: '2-digit' });
+const esHoy = d => d.toDateString() === new Date().toDateString();
+const cuando = t => { const d = new Date(t); return esHoy(d) ? 'hoy, ' + fHora.format(d) : fDia.format(d); };
+const fecha = (t, f = cuando) => h('time', { class: 'fecha', datetime: t, title: fLarga.format(new Date(t)) }, f === cuando ? cuando(t) : f.format(new Date(t)));
+const plural = (n, uno, varios) => `${N.format(n)} ${n === 1 ? uno : varios}`;
+const programa = ruta => (ruta || '').split(/[\\/]/).pop();
+const equipo = a => a.host || a.agent_id;
+
+const DIBUJOS = {
+  rombo: 'M7 1l6 6-6 6-6-6z', reloj: 'M7 1a6 6 0 100 12A6 6 0 007 1zm-.8 2.500h1.600v3.200l2.300 1.300-.8 1.400-3.100-1.800z',
+  bien: 'M1.500 7.500l2-2L6 8l5-5.500 1.800 1.800L6 12z', mal: 'M3 1.500l4 4 4-4L12.500 3l-4 4 4 4-1.500 1.500-4-4-4 4L1.500 11l4-4-4-4z',
+};
+const estado = (clase, dibujo, texto) => h('span', { class: 'estado ' + clase }, s('svg', { viewBox: '0 0 14 14', 'aria-hidden': 'true' }, s('path', { d: DIBUJOS[dibujo], fill: 'currentColor' })), texto);
+const ESTADOS = {
+  nueva: ['critica', 'rombo', 'Nueva'], en_curso: ['aviso', 'reloj', 'En curso'],
+  cerrada: ['bien', 'bien', 'Cerrada'], falso_positivo: ['', 'mal', 'Falso positivo'],
+};
+const SENSOR = {
+  online: ['bien', 'bien', 'En línea'], silent: ['aviso', 'reloj', 'Callado'],
+  down: ['critica', 'mal', 'Caído'], waiting: ['', 'reloj', 'Esperando la primera señal'],
+};
+const GRAVEDAD = { critical: ['critica', 'rombo', 'Crítica'], high: ['critica', 'rombo', 'Alta'] };
+const TIPOS = {
+  network_dns: 'Consulta DNS', dns_alert: 'Alerta DNS', process_creation: 'Proceso iniciado', network_connection: 'Conexión de red',
+  create_remote_thread: 'Hilo en otro proceso', file_creation: 'Fichero creado', registry_event: 'Cambio en el registro',
+};
+const tipo = t => TIPOS[t] || t;
+const gravedad = g => GRAVEDAD[g] ? estado(...GRAVEDAD[g]) : h('span', { class: 'suave' }, { info: 'Informativa', medium: 'Media' }[g] || g || 'Sin indicar');
+
+let relojAviso;
+function avisa(texto) { $('aviso').textContent = texto; clearTimeout(relojAviso); relojAviso = setTimeout(() => { $('aviso').textContent = ''; }, 5000); }
+
+class ErrorAPI extends Error { constructor(codigo, texto) { super(texto); this.codigo = codigo; } }
+async function api(ruta, { metodo = 'GET', cuerpo } = {}) {
+  let r;
+  try {
+    r = await fetch('/api/v1/ui/' + ruta, { method: metodo, headers: { 'X-Gravity': '1', ...(cuerpo && { 'Content-Type': 'application/json' }) }, body: cuerpo && JSON.stringify(cuerpo) });
+  } catch { throw new ErrorAPI(0, 'No hay conexión con el servidor de Gravity. Comprueba que está en marcha.'); }
+  const datos = r.status === 204 ? null : await r.json().catch(() => null);
+  if (!r.ok) throw new ErrorAPI(r.status, datos?.error || `El servidor responde con el error ${r.status}.`);
+  return datos;
+}
+
+async function copia(texto, que) {
+  try { await navigator.clipboard.writeText(texto); avisa(que + ' en el portapapeles.'); }
+  catch { avisa('El navegador no deja copiar. Selecciona el texto y cópialo a mano.'); }
+}
+
+// Deshabilita el boton mientras trabaja y cuenta el error al lado
+function formulario(atributos, hijos, enviar) {
+  const error = h('p', { class: 'error', role: 'alert', hidden: true });
+  const f = h('form', { ...atributos, onsubmit: async e => {
+    e.preventDefault();
+    const boton = e.submitter || f.querySelector('button');
+    boton.disabled = true; error.hidden = true;
+    try { await enviar(Object.fromEntries(new FormData(f)), f); }
+    catch (x) { if (!caducada(x)) { error.textContent = x.message; error.hidden = false; } }
+    finally { boton.disabled = false; }
+  } }, hijos);
+  return [f, error];
+}
+const campo = (etiqueta, control) => { control.id ||= 'c' + Math.random().toString(36).slice(2); return h('div', { class: 'campo' }, h('label', { for: control.id }, etiqueta), control); };
+const lista = (nombre, valor, opciones) => h('select', { name: nombre, value: null }, opciones.map(([v, t]) => h('option', { value: v, selected: v === valor }, t)));
+
+/* ---------- entrar y cuenta ---------- */
+
+let usuario = null;
+function caducada(e) {
+  if (e.codigo !== 401 || !usuario) return false;
+  usuario = null; pinta(); avisa('La sesión ha caducado. Entra otra vez.');
+  return true;
+}
+
+function verEntrar() {
+  $('cabecera').hidden = true;
+  document.title = 'Entrar en Gravity SOC';
+  const nombre = h('input', { name: 'usuario', autocomplete: 'username', required: true, autocapitalize: 'none', spellcheck: 'false' });
+  main.replaceChildren(h('div', { class: 'entrar' },
+    h('div', { class: 'marca' }, document.querySelector('.marca svg').cloneNode(true), 'Gravity SOC'),
+    h('h1', {}, 'Entrar'),
+    formulario({}, [campo('Usuario', nombre), campo('Contraseña', h('input', { name: 'contrasena', type: 'password', autocomplete: 'current-password', required: true })),
+      h('button', { class: 'principal' }, 'Entrar')], async d => { usuario = (await api('entrar', { metodo: 'POST', cuerpo: d })).usuario; pinta(); }),
+    h('p', { class: 'suave' }, 'Los usuarios se crean en el equipo del servidor: ', h('code', {}, 'gravity-server usuario crear NOMBRE'))));
+  nombre.focus();
+}
+
+function verCuenta() {
+  const clave = (nombre, auto) => h('input', { name: nombre, type: 'password', autocomplete: auto, required: true, minlength: auto === 'new-password' && 12 });
+  main.replaceChildren(h('div', { class: 'titular' }, h('h1', {}, 'Cambiar contraseña'), h('p', { class: 'suave' }, 'Al cambiarla se cierran tus sesiones en los demás equipos.')),
+    ...formulario({ class: 'cuenta-form' }, [campo('Contraseña actual', clave('actual', 'current-password')), campo('Contraseña nueva, de 12 caracteres o más', clave('nueva', 'new-password')),
+      h('button', { class: 'principal' }, 'Cambiar contraseña')], async (d, f) => { await api('contrasena', { metodo: 'POST', cuerpo: d }); f.reset(); avisa('Contraseña cambiada.'); }));
+}
+
+/* ---------- resumen ---------- */
+
+const lineaAlerta = (a, actual) => h('li', {}, h('a', { href: '#/alertas/' + a.id, 'aria-current': actual && 'true' },
+  h('span', { class: 'dominio' }, a.domain), estado(...ESTADOS[a.status]),
+  h('span', { class: 'suave' }, `${equipo(a)}, ${programa(a.process) || 'proceso desconocido'}`), h('span', { class: 'suave' }, fecha(a.last_seen))));
+
+function cuentaAlertas(n) { const c = $('cuenta'); c.hidden = !n; c.textContent = n; c.title = plural(n, 'alerta sin revisar', 'alertas sin revisar'); }
+
+async function verResumen() {
+  const d = await api('resumen');
+  cuentaAlertas(d.new);
+  const mal = d.agents.filter(a => a.status !== 'online');
+  const frase = !d.agents.length ? 'Todavía no hay sensores'
+    : d.new ? `${plural(d.new, 'alerta', 'alertas')} sin revisar`
+      : d.in_progress ? `Nada nuevo. ${plural(d.in_progress, 'alerta', 'alertas')} en curso`
+        : mal.length ? 'Sin alertas abiertas, pero falta vigilancia' : 'Sin alertas abiertas';
+  const cobertura = !d.agents.length ? ['Da de alta el primero en ', h('a', { href: '#/sensores' }, 'Sensores'), ' y aquí verás su actividad.']
+    : !mal.length ? [d.agents.length === 1 ? 'El sensor está en línea.' : `Los ${d.agents.length} sensores están en línea.`]
+      : [`${d.agents.length - mal.length} de ${d.agents.length} sensores en línea. `, mal.length === 1 ? h('b', {}, mal[0].agent_id) : `${mal.length} sensores`,
+        mal.length === 1 ? ' no da señal desde ' : ' no dan señal, el último desde ', fecha(mal.map(a => a.last_seen).sort().at(-1)), '.'];
+  return [
+    h('div', { class: 'fila-titulo' }, h('div', { class: 'titular' }, h('h1', {}, frase), h('p', {}, cobertura)),
+      d.agents.length > 0 && h('a', { class: 'boton', href: '/api/v1/reports/daily.pdf', download: true }, 'Descargar informe de hoy (PDF)')),
+    d.agents.length > 0 && franja(d),
+    h('div', { class: 'dos' },
+      h('section', {}, h('h2', {}, 'Alertas de las últimas 24 horas'),
+        d.alerts.length ? [h('ul', { class: 'alertas' }, d.alerts.slice(0, 8).map(a => lineaAlerta(a))), d.alerts.length > 8 && h('p', { class: 'explica' }, h('a', { href: '#/alertas?estado=' }, 'Ver todas las alertas'))]
+          : h('div', { class: 'vacio' }, h('b', {}, 'Ninguna alerta'), h('p', {}, 'Salta una cuando un equipo consulta un dominio que un sensor de red ha marcado como malicioso.'))),
+      h('div', { class: 'pila' }, recuento('Dominios con más alertas, 7 días', d.domains, true), recuento('Equipos con más alertas, 7 días', d.hosts)))];
+}
+
+function recuento(titulo, filas, mono) {
+  const max = Math.max(1, ...filas.map(f => f.total));
+  return h('section', {}, h('h2', {}, titulo), filas.length ? h('ul', { class: 'recuento' }, filas.map(f => h('li', {},
+    h('a', { href: '#/alertas?estado=&q=' + encodeURIComponent(f.name), class: mono && 'mono' }, f.name), h('span', { class: 'num' }, N.format(f.total)),
+    s('svg', { class: 'barra', width: '100%', 'aria-hidden': 'true' }, s('rect', { width: 100 * f.total / max + '%', height: 6, rx: 2 }))))) : h('p', { class: 'vacio' }, 'Sin datos en este periodo.'));
+}
+
+// La franja: que ha pasado en cada sensor y, sobre todo, cuando no miraba nadie
+function franja(d) {
+  const lectura = h('p', { id: 'lectura', 'aria-live': 'polite' }, 'Pasa por encima para ver cada tramo de 10 minutos. Púlsalo para abrir sus eventos.');
+  const hora = i => fHora.format((d.since + i) * TRAMO * 1000);
+  const carriles = d.agents.map(a => {
+    const ev = d.events[a.agent_id] || {}, senal = new Set(d.signal[a.agent_id] || []);
+    const n = i => ev[d.since + i] || 0;
+    const desde = Math.max(d.signal_from, Math.floor(Date.parse(a.first_seen) / 1000 / TRAMO)) - d.since;
+    const hueco = i => i >= desde && !senal.has(d.since + i) && !(i === 143 && a.status === 'online');
+    const max = Math.max(1, ...Object.values(ev)), total = Object.values(ev).reduce((x, y) => x + y, 0);
+    const avisos = new Map();
+    for (const x of d.alerts) if (x.agent_id === a.agent_id && x.status !== 'falso_positivo') for (const t of new Set([x.timestamp, x.last_seen].map(t => Math.floor(Date.parse(t) / 1000 / TRAMO) - d.since))) if (t >= 0 && t < 144) avisos.set(t, (avisos.get(t) || 0) + 1);
+    let huecos = 0; for (let i = 0; i < 144; i++) huecos += hueco(i);
+    const svg = s('svg', { tabindex: 0, role: 'img', 'aria-label': `${a.agent_id}: ${plural(total, 'evento', 'eventos')} y ${plural([...avisos.values()].reduce((x, y) => x + y, 0), 'marca de alerta', 'marcas de alerta')} en 24 horas. ${huecos ? `Sin señal durante ${duracion(huecos)}.` : 'Sin huecos de señal.'} Flechas para recorrerla.` });
+    let ancho = 0, marca = -1;
+    const pintar = () => {
+      const w = ancho / 144, g = [];
+      for (let i = 0; i < 144; i++) {
+        if (hueco(i)) { let f = i; while (f + 1 < 144 && hueco(f + 1)) f++; g.push(s('rect', { class: 't-hueco', x: i * w, y: 14, width: (f - i + 1) * w, height: 44 })); i = f; }
+      }
+      for (let i = 0; i < 144; i++) {
+        if (i >= desde && !hueco(i)) g.push(s('rect', { class: 't-senal', x: i * w, y: 54, width: w + .3, height: 4 }));
+        if (n(i)) { const alto = Math.max(2, 36 * n(i) / max); g.push(s('rect', { class: 't-evento', x: i * w + .5, y: 52 - alto, width: Math.max(1, w - 1.5), height: alto })); }
+      }
+      for (const t of avisos.keys()) { const x = (t + .5) * w; g.push(s('path', { class: 't-alerta', d: `M${x} 0l6.500 6.500-6.500 6.500-6.500-6.500z` })); }
+      if (marca >= 0) g.push(s('line', { class: 't-guia', x1: (marca + .5) * w, x2: (marca + .5) * w, y1: 0, y2: 58 }));
+      svg.replaceChildren(...g);
+    };
+    const ir = i => { marca = Math.max(0, Math.min(143, i)); pintar(); lectura.textContent = `De ${hora(marca)} a ${hora(marca + 1)}, ${a.agent_id}: ${hueco(marca) ? 'sin señal' : marca < desde ? 'aún no se vigilaba' : plural(n(marca), 'evento', 'eventos')}${avisos.has(marca) ? `, ${plural(avisos.get(marca), 'alerta', 'alertas')}` : ''}.`; };
+    const abre = () => { if (marca < 0) return; const t = i => new Date((d.since + i) * TRAMO * 1000).toISOString().slice(0, 19) + 'Z'; location.hash = '#/eventos?' + new URLSearchParams({ sensor: a.agent_id, desde: t(marca), hasta: t(marca + 1) }); };
+    const deRaton = e => Math.floor((e.clientX - svg.getBoundingClientRect().left) / ancho * 144);
+    pon(svg, { onpointermove: e => ir(deRaton(e)), onpointerleave: () => { marca = -1; pintar(); }, onclick: e => { ir(deRaton(e)); abre(); },
+      onkeydown: e => { const p = { ArrowLeft: -1, ArrowRight: 1, PageUp: -6, PageDown: 6 }[e.key]; if (p) { e.preventDefault(); ir(marca < 0 ? 143 : marca + p); } else if (e.key === 'Enter') abre(); } }, []);
+    new ResizeObserver(([e]) => { ancho = e.contentRect.width; if (ancho) pintar(); }).observe(svg);
+    return h('div', { class: 'carril' }, h('div', { class: 'carril-nombre' }, h('b', {}, a.agent_id),
+      a.status === 'online' ? h('span', {}, total ? `${plural(total, 'evento', 'eventos')}, hasta ${N.format(max)} por tramo` : 'En línea, sin eventos') : h('span', { class: 'mal' }, SENSOR[a.status][2] + ' desde ', fecha(a.last_seen))), svg);
+  });
+  const muestra = (...x) => s('svg', { viewBox: '0 0 18 14', 'aria-hidden': 'true' }, x);
+  return h('section', { class: 'franja' },
+    h('div', { class: 'franja-cabeza' }, h('h2', {}, 'Vigilancia de las últimas 24 horas'), h('div', { class: 'leyenda' },
+      h('span', {}, muestra(s('rect', { class: 't-evento', x: 1, y: 5, width: 4, height: 9 }), s('rect', { class: 't-evento', x: 7, y: 1, width: 4, height: 13 }), s('rect', { class: 't-evento', x: 13, y: 7, width: 4, height: 7 })), 'Eventos'),
+      h('span', {}, muestra(s('rect', { class: 't-senal', y: 5, width: 18, height: 4 })), 'Con señal'),
+      h('span', {}, muestra(s('defs', {}, s('pattern', { id: 'rayas', width: 6, height: 6, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' }, s('line', { class: 't-raya', x1: 0, y1: 0, x2: 0, y2: 6 }))), s('rect', { class: 't-hueco', width: 18, height: 14 })), 'Sin señal'),
+      h('span', {}, muestra(s('path', { class: 't-alerta', d: 'M9 .5l6.500 6.500-6.500 6.500L2.500 7z' })), 'Alerta'))),
+    carriles, h('div', { class: 'horas' }, h('span'), h('div', { 'aria-hidden': 'true' }, [0, 36, 72, 108].map(i => h('span', {}, hora(i))), h('span', {}, 'ahora'))), lectura);
+}
+const duracion = tramos => tramos < 6 ? `${tramos * 10} minutos` : `${N.format(Math.round(tramos / 6 * 10) / 10)} horas`;
+
+/* ---------- alertas ---------- */
+
+const VISTAS = [['abiertas', 'Abiertas'], ['', 'Todas'], ['nueva', 'Nuevas'], ['en_curso', 'En curso'], ['cerrada', 'Cerradas'], ['falso_positivo', 'Falsos positivos']];
+let filtroAlertas = { estado: 'abiertas', q: '' };
+
+async function verAlertas(id, p) {
+  if (!id) filtroAlertas = { estado: p.get('estado') ?? 'abiertas', q: p.get('q') || '' };
+  const f = filtroAlertas;
+  const [l, detalle] = await Promise.all([api('alertas?' + new URLSearchParams(f)), id && api('alertas/' + id)]);
+  const ul = h('ul', { class: 'alertas' }, l.alertas.map(a => lineaAlerta(a, a.id === Number(id))));
+  const mas = h('button', { type: 'button', hidden: l.total <= l.alertas.length, onclick: async () => {
+    const x = await api('alertas?' + new URLSearchParams({ ...f, desde: ul.children.length })).catch(e => { if (!caducada(e)) avisa(e.message); });
+    if (x) { ul.append(...x.alertas.map(a => lineaAlerta(a, a.id === Number(id)))); mas.hidden = !x.alertas.length || ul.children.length >= x.total; }
+  } }, 'Ver más alertas');
+  const filtrar = c => { location.hash = '#/alertas?' + new URLSearchParams({ ...f, ...c }); };
+  return h('div', { class: 'mesa' + (id ? ' con-detalle' : '') },
+    h('section', { class: 'lista-alertas pila' },
+      h('div', {}, h(id ? 'h2' : 'h1', {}, 'Alertas'), h('p', { class: 'suave' }, plural(l.total, 'alerta', 'alertas'), f.q && ` con «${f.q}»`)),
+      campo('Mostrar', pon(lista('estado', f.estado, VISTAS), { onchange: e => filtrar({ estado: e.target.value }) }, [])),
+      campo('Buscar dominio, equipo o proceso', h('input', { type: 'search', value: f.q, onchange: e => filtrar({ q: e.target.value.trim() }) })),
+      l.alertas.length ? ul : h('div', { class: 'vacio' }, h('b', {}, f.q || f.estado !== 'abiertas' ? 'Ninguna alerta con ese filtro' : 'Ninguna alerta abierta'), h('p', {}, f.q || f.estado !== 'abiertas' ? 'Cambia el filtro o busca otra cosa.' : 'Las cerradas y los falsos positivos siguen en «Todas».')), mas),
+    detalle ? verDetalle(detalle) : h('section', { class: 'vacio' }, l.alertas.length > 0 && [h('b', {}, 'Elige una alerta'), h('p', {}, 'Aquí verás qué pasó, qué programa fue y los eventos de alrededor.')]));
+}
+
+const desactiva = t => t.replace(/\./g, '[.]');
+
+function verDetalle({ alerta: a, notas, eventos }) {
+  const marca = eventos.find(e => e.event_type === 'dns_alert');
+  const inicio = eventos.find(e => e.event_type === 'process_creation' && e.process_guid === a.process_guid);
+  // Lo mismo repetido seguido se cuenta en una sola linea
+  const pasos = [];
+  for (const e of eventos) {
+    const igual = pasos.at(-1), clave = [e.event_type, e.agent_id, resumenEvento(e)].join('|');
+    if (igual?.clave === clave) { igual.veces++; igual.fin = e.timestamp; } else pasos.push({ e, clave, veces: 1, fin: e.timestamp });
+  }
+  const prog = programa(a.process) || 'un programa desconocido';
+  const dato = (n, v, mono) => v && [h('dt', {}, n), h('dd', { class: mono && 'mono' }, v)];
+  const nota = h('textarea', { name: 'nota', maxlength: 4000 });
+  const boton = (e, texto, clase) => a.status !== e && h('button', { name: 'estado', value: e, class: clase }, texto);
+  const cambia = async (d, f, e) => { await api('alertas/' + a.id, { metodo: 'POST', cuerpo: { estado: e, nota: d.nota } }); avisa(e === a.status ? 'Nota guardada.' : `Alerta marcada como «${ESTADOS[e][2]}».`); await pinta(); actualizaCuenta(); };
+  let pulsado = a.status;
+  const [form, error] = formulario({ class: 'pila', onclick: e => { if (e.target.name === 'estado') pulsado = e.target.value; } }, [campo('Nota', nota),
+    h('div', { class: 'acciones' }, boton('en_curso', 'Empezar a investigar', 'principal'), boton('cerrada', 'Cerrar alerta'), boton('falso_positivo', 'Es un falso positivo'), boton('nueva', 'Volver a nueva'),
+      h('button', { name: 'estado', value: a.status }, 'Guardar solo la nota'))], (d, f) => cambia(d, f, pulsado));
+  const indicadores = [desactiva(a.domain), a.ip, inicio?.hash_sha256].filter(Boolean).join('\n');
+  return h('article', { class: 'detalle' },
+    h('div', {}, h('p', { class: 'solo-movil' }, h('a', { href: '#/alertas?' + new URLSearchParams(filtroAlertas) }, 'Volver a la lista')), estado(...ESTADOS[a.status]),
+      h('h1', {}, h('span', { class: 'mono' }, a.domain)),
+      h('p', { class: 'explica' }, h('b', {}, equipo(a)), ' ha consultado este dominio con ', h('b', {}, prog), '. ',
+        marca ? ['El sensor ', h('b', {}, marca.agent_id), ' lo había marcado como malicioso. '] : 'Un sensor de red lo había marcado como malicioso. ',
+        a.hits === 1 ? ['Se ha visto una vez, ', fecha(a.timestamp), '.'] : [`Se ha visto ${N.format(a.hits)} veces, entre `, fecha(a.timestamp), ' y ', fecha(a.last_seen), '.']),
+      h('div', { class: 'acciones' }, h('button', { type: 'button', onclick: () => copia(indicadores, 'Indicadores') }, 'Copiar indicadores'),
+        h('a', { class: 'boton', href: '#/eventos?' + new URLSearchParams({ sensor: a.agent_id, desde: new Date(Date.parse(a.timestamp) - 3e5).toISOString().slice(0, 19) + 'Z', hasta: new Date(Date.parse(a.last_seen) + 3e5).toISOString().slice(0, 19) + 'Z' }) }, 'Ver todo lo que hizo el equipo'))),
+    h('section', {}, h('h2', {}, 'Programa y equipo'), h('dl', { class: 'datos explica' },
+      dato('Equipo', a.host || 'Sin nombre'), dato('IP', a.ip, true), dato('Sensor', a.agent_id), dato('Programa', a.process, true),
+      dato('Línea de comandos', inicio?.command_line, true), dato('Lo inició', inicio?.parent_image, true), dato('Usuario', inicio?.source_user), dato('Hash', inicio?.hash_sha256, true)),
+      !inicio && h('p', { class: 'suave' }, 'No ha llegado el evento de inicio de este programa, así que faltan su línea de comandos y su hash.')),
+    h('section', {}, h('h2', {}, 'Qué pasó'), eventos.length ? h('ol', { class: 'linea-tiempo explica' }, pasos.slice(0, 40).map(({ e, veces, fin }) => h('li', { class: e.event_type === 'dns_alert' && 'grave' },
+      fecha(e.timestamp, fSegundos), ' ', h('b', {}, tipo(e.event_type)), veces > 1 && [`, ${N.format(veces)} veces hasta las `, fecha(fin, fSegundos)], h('br'), h('span', { class: 'suave' }, e.source_host || e.agent_id, resumenEvento(e) && ': '), h('span', { class: 'mono' }, resumenEvento(e))))) : h('p', { class: 'suave' }, 'Los eventos de esta alerta ya se han purgado.'),
+      pasos.length > 40 && h('p', { class: 'suave explica' }, `Se muestran los 40 primeros pasos de ${pasos.length}.`)),
+    h('section', { class: 'pila' }, h('h2', {}, 'Seguimiento'),
+      notas.length > 0 && h('ul', { class: 'pila' }, notas.map(n => h('li', {}, h('p', {}, h('b', {}, n.user), ', ', fecha(n.timestamp), ' ', estado(...ESTADOS[n.status])), n.note && h('p', { class: 'explica' }, n.note)))),
+      h('div', {}, form, error)));
+}
+
+const resumenEvento = e => e.event_type === 'process_creation' ? e.command_line || e.process_name
+  : e.event_type === 'network_connection' ? `${e.domain || e.destination_ip}${e.destination_port ? ' puerto ' + e.destination_port : ''}`
+    : /file|registry|thread/.test(e.event_type) ? e.raw_message.replace(/^(TargetFilename|TargetImage)=/, '').replace('TargetObject=', '') : e.domain || e.raw_message;
+
+/* ---------- eventos ---------- */
+
+const aLocal = z => { if (!z) return ''; const d = new Date(z); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16); };
+
+async function verEventos(_, p) {
+  const f = Object.fromEntries(['q', 'sensor', 'tipo', 'gravedad', 'desde', 'hasta'].map(k => [k, p.get(k) || '']).filter(([, v]) => v));
+  const [d, r] = await Promise.all([api('eventos?' + new URLSearchParams(f)), api('sensores')]);
+  const filtrar = c => { location.hash = '#/eventos?' + new URLSearchParams(Object.entries({ ...f, ...c }).filter(([, v]) => v)); };
+  const elige = (n, t, o) => campo(t, pon(lista(n, f[n] || '', [['', 'Todos'], ...o]), { onchange: e => filtrar({ [n]: e.target.value }) }, []));
+  const dia = (n, t) => campo(t, h('input', { type: 'datetime-local', value: aLocal(f[n]), onchange: e => filtrar({ [n]: e.target.value && new Date(e.target.value).toISOString().slice(0, 19) + 'Z' }) }));
+  const cuerpo = h('tbody', {}, d.eventos.map(filaEvento));
+  let ultimo = d.eventos.at(-1)?.id;
+  const mas = h('button', { type: 'button', hidden: !d.mas, onclick: async () => {
+    mas.disabled = true;
+    try { const x = await api('eventos?' + new URLSearchParams({ ...f, antes: ultimo })); cuerpo.append(...x.eventos.map(filaEvento)); ultimo = x.eventos.at(-1)?.id; mas.hidden = !x.mas; }
+    catch (e) { if (!caducada(e)) avisa(e.message); } finally { mas.disabled = false; }
+  } }, 'Ver eventos anteriores');
+  const hayFiltro = Object.keys(f).length > 0;
+  const sensores = [...new Set([...r.sensores.map(x => x.agent_id), f.sensor].filter(Boolean))].map(x => [x, x]);
+  return [h('div', { class: 'fila-titulo' }, h('div', {}, h('h1', {}, 'Eventos'), h('p', { class: 'suave' }, 'Todo lo que han enviado los sensores, lo último primero.')),
+    d.eventos.length > 0 && h('a', { class: 'boton', href: '/api/v1/ui/eventos.csv?' + new URLSearchParams(f), download: true, title: 'Hasta 10.000 eventos con el filtro actual' }, 'Exportar a CSV')),
+  h('div', { class: 'filtros' }, campo('Buscar', h('input', { type: 'search', value: f.q || '', placeholder: 'dominio, programa, IP, hash', onchange: e => filtrar({ q: e.target.value.trim() }) })),
+    elige('sensor', 'Sensor', sensores), elige('tipo', 'Tipo', d.tipos.map(x => [x, tipo(x)])), elige('gravedad', 'Gravedad', [['critical', 'Crítica'], ['high', 'Alta'], ['medium', 'Media'], ['info', 'Informativa']]), dia('desde', 'Desde'), dia('hasta', 'Hasta')),
+  d.eventos.length ? [h('div', { class: 'tabla' }, h('table', {}, h('thead', {}, h('tr', {}, ['Hora', 'Tipo', 'Detalle', 'Programa', 'Sensor', 'Gravedad'].map(x => h('th', { scope: 'col' }, x)))), cuerpo)), h('div', { class: 'acciones' }, mas)]
+    : h('div', { class: 'vacio' }, h('b', {}, hayFiltro ? 'Ningún evento con ese filtro' : 'Todavía no ha llegado ningún evento'), h('p', {}, hayFiltro ? h('a', { href: '#/eventos' }, 'Quitar los filtros') : ['Da de alta un sensor en ', h('a', { href: '#/sensores' }, 'Sensores'), '.']))];
+}
+
+function filaEvento(e) {
+  const boton = h('button', { type: 'button', 'aria-expanded': 'false' }, tipo(e.event_type));
+  const fila = h('tr', { class: 'abre', onclick: () => {
+    if (getSelection().toString()) return;
+    const abierta = fila.nextSibling?.classList?.contains('ficha');
+    boton.setAttribute('aria-expanded', !abierta);
+    if (abierta) return fila.nextSibling.remove();
+    const datos = Object.fromEntries(Object.entries(e).filter(([, v]) => v !== '' && v !== 0));
+    fila.after(h('tr', { class: 'ficha' }, h('td', { colspan: 6 }, h('pre', {}, JSON.stringify(datos, null, 2)), h('div', { class: 'acciones' }, h('button', { type: 'button', onclick: () => copia(JSON.stringify(datos, null, 2), 'Evento') }, 'Copiar evento')))));
+  } }, h('td', {}, fecha(e.timestamp, esHoy(new Date(e.timestamp)) ? fSegundos : fDia)), h('td', {}, boton), h('td', { class: 'ancho mono' }, resumenEvento(e)), h('td', { title: e.process_name }, programa(e.process_name)), h('td', {}, e.agent_id), h('td', {}, gravedad(e.severity)));
+  return fila;
+}
+
+/* ---------- sensores ---------- */
+
+async function verSensores() {
+  const d = await api('sensores');
+  const zona = h('div');
+  const anula = (n, que) => h('button', { type: 'button', class: 'peligro', onclick: async e => {
+    if (!confirm(`¿Anular la clave de «${n}»? ${que} dejará de tener acceso al momento. No se puede deshacer, pero puedes crear otra.`)) return;
+    e.target.disabled = true;
+    try { await api('claves/' + encodeURIComponent(n), { metodo: 'DELETE' }); avisa(`Clave de «${n}» anulada.`); pinta(); } catch (x) { if (!caducada(x)) avisa(x.message); e.target.disabled = false; }
+  } }, 'Anular clave');
+  const [form, error] = formulario({}, [campo('Nombre del equipo, sin espacios ni acentos', h('input', { name: 'nombre', required: true, pattern: '[A-Za-z0-9][A-Za-z0-9._\\-]{0,63}', placeholder: 'pc-oficina', autocapitalize: 'none', spellcheck: 'false' })),
+    campo('Para qué', lista('tipo', 'agente', [['agente', 'Enviar eventos (sensor)'], ['lectura', 'Solo consultar (panel)']])), h('button', { class: 'principal' }, 'Crear clave')],
+  async (x, f) => { const r = await api('claves', { metodo: 'POST', cuerpo: x }); f.reset(); await pinta(); document.getElementById('nueva').replaceChildren(claveNueva(r, x.tipo)); document.getElementById('nueva').scrollIntoView({ block: 'nearest' }); });
+  zona.id = 'nueva';
+  const claveTexto = x => x.key === 'activa' ? ['Activa desde ', fecha(x.key_since)] : x.key === 'anulada' ? ['Anulada ', fecha(x.key_since)] : 'Usa la clave maestra';
+  return [h('div', { class: 'titular' }, h('h1', {}, 'Sensores'), h('p', { class: 'suave' }, 'Cada equipo tiene su clave. Si uno se pierde o lo atacan, anula la suya y los demás siguen igual.')),
+    zona, h('section', { class: 'caja' }, h('h2', {}, 'Dar de alta'), form, error),
+    d.sensores.length ? h('div', { class: 'tabla' }, h('table', {}, h('thead', {}, h('tr', {}, ['Sensor', 'Estado', 'Última señal', 'Equipo', 'Clave', ''].map(x => h('th', { scope: 'col' }, x)))),
+      h('tbody', {}, d.sensores.map(x => h('tr', {}, h('td', {}, x.status === 'waiting' ? x.agent_id : h('a', { href: '#/eventos?sensor=' + encodeURIComponent(x.agent_id) }, x.agent_id)), h('td', {}, estado(...SENSOR[x.status])),
+        h('td', {}, x.status === 'waiting' ? '' : fecha(x.last_seen)), h('td', {}, [x.hostname, { windows: 'Windows', linux: 'Linux' }[x.os] || x.os].filter(Boolean).join(', ')), h('td', {}, claveTexto(x)), h('td', {}, x.key === 'activa' && anula(x.agent_id, 'El sensor'))))))) : h('div', { class: 'vacio' }, h('b', {}, 'Todavía no hay sensores'), h('p', {}, 'Crea una clave para el primer equipo. Te daré los datos que hay que poner en su agente.')),
+    d.lectores.length > 0 && h('section', { class: 'explica' }, h('h2', {}, 'Paneles con acceso de solo lectura'), h('ul', { class: 'alertas' }, d.lectores.map(x => h('li', { class: 'fila-titulo' }, h('span', {}, x.name, ' ', h('span', { class: 'suave' }, x.last_used ? ['usada ', fecha(x.last_used)] : 'sin usar')), anula(x.name, 'El panel')))))];
+}
+
+function claveNueva(r, para) {
+  const lineas = para === 'agente' ? [`GRAVITY_SERVER_URL=${location.origin}/api/v1/events`, r.huella && `GRAVITY_SERVER_FINGERPRINT=${r.huella}`, `GRAVITY_API_KEY=${r.clave}`].filter(Boolean).join('\n') : r.clave;
+  return h('section', { class: 'caja resalta' }, h('h2', {}, `Clave de «${r.nombre}» creada`), h('p', {}, para === 'agente' ? 'Pon estas variables en el agente de ese equipo. ' : 'Envíala en la cabecera X-API-Key. ', h('b', {}, 'La clave no se vuelve a mostrar.')),
+    h('pre', { class: 'secreto' }, lineas), h('div', { class: 'acciones' }, h('button', { type: 'button', class: 'principal', onclick: () => copia(lineas, 'Datos') }, 'Copiar'), h('button', { type: 'button', onclick: e => e.target.closest('.caja').remove() }, 'Ya la he guardado')));
+}
+
+/* ---------- rutas ---------- */
+
+const PANTALLAS = { resumen: ['Resumen', verResumen], alertas: ['Alertas', verAlertas], eventos: ['Eventos', verEventos], sensores: ['Sensores', verSensores], cuenta: ['Cambiar contraseña', verCuenta] };
+let turno = 0, anterior = '';
+
+async function pinta() {
+  if (!usuario) return verEntrar();
+  const [ruta, consulta] = location.hash.slice(2).split('?');
+  const [nombre, id] = ruta.split('/');
+  if (!PANTALLAS[nombre]) return location.replace('#/resumen');
+  const [titulo, ver] = PANTALLAS[nombre], mio = ++turno;
+  $('cabecera').hidden = false; $('usuario').textContent = usuario; $('menu').open = false;
+  document.title = titulo + ' - Gravity SOC';
+  for (const a of document.querySelectorAll('nav a')) a.getAttribute('href') === '#/' + nombre ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
+  let vista;
+  try { vista = await ver(id, new URLSearchParams(consulta)); }
+  catch (e) {
+    if (caducada(e)) return;
+    vista = h('div', { class: 'vacio' }, h('b', {}, 'No se ha podido cargar'), h('p', {}, e.message), h('div', {}, h('button', { type: 'button', onclick: pinta }, 'Volver a intentarlo')));
+  }
+  if (mio !== turno || !usuario) return; // ya se ha pedido otra pantalla
+  if (vista) main.replaceChildren(...[vista].flat(Infinity).filter(Boolean));
+  if (anterior && anterior !== nombre + (id || '')) { main.focus({ preventScroll: true }); if (nombre !== 'alertas' || innerWidth < 901) scrollTo(0, 0); }
+  anterior = nombre + (id || '');
+}
+
+async function actualizaCuenta() { try { cuentaAlertas((await api('alertas?estado=nueva')).total); } catch (e) { caducada(e); } }
+
+addEventListener('hashchange', pinta);
+setInterval(() => {
+  if (!usuario || document.hidden) return;
+  // El resumen se refresca solo, salvo que alguien lo este recorriendo
+  if (location.hash.startsWith('#/resumen') && !main.contains(document.activeElement.closest?.('svg, a')) && !main.querySelector('.carril svg:hover')) pinta(); else actualizaCuenta();
+}, 30000);
+document.addEventListener('click', e => { if (!$('menu').contains(e.target)) $('menu').open = false; });
+$('salir').onclick = async () => { try { await api('salir', { metodo: 'POST' }); } catch (e) { if (e.codigo !== 401) return avisa(e.message); } usuario = null; anterior = ''; pinta(); };
+$('tema').value = document.documentElement.dataset.theme || '';
+$('tema').onchange = e => {
+  const t = e.target.value;
+  if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
+  try { t ? localStorage.setItem('tema', t) : localStorage.removeItem('tema'); } catch { /* sin almacenamiento: vale para esta visita */ }
+};
+
+try { usuario = (await api('yo')).usuario; actualizaCuenta(); } catch (e) { if (e.codigo !== 401) avisa(e.message); }
+pinta();

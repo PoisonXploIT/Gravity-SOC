@@ -29,7 +29,7 @@ func prepara(t *testing.T) http.Handler {
 	t.Setenv("GRAVITY_WEBHOOK_URL", "")
 	db.InitDB(filepath.Join(t.TempDir(), "prueba.db"))
 	t.Cleanup(func() { db.DB.Close() })
-	return NewHandler()
+	return NewHandler(Options{})
 }
 
 func pide(h http.Handler, metodo, ruta, clave, cuerpo string) *httptest.ResponseRecorder {
@@ -84,7 +84,7 @@ func TestRutasExigenClave(t *testing.T) {
 					t.Errorf("maestra %q, %s con clave %q: HTTP %d", maestra, ruta, c, w.Code)
 				}
 			}
-			h = NewHandler() // cuenta de fallos a cero
+			h = NewHandler(Options{}) // cuenta de fallos a cero
 		}
 	}
 }

@@ -89,6 +89,7 @@ func SaveCorrelation(c CorrelationRecord, ventana time.Duration) (bool, error) {
 	var id int64
 	err = tx.QueryRow(`SELECT id FROM correlations
 		WHERE domain = ? AND agent_id = ? AND endpoint_host = ? AND process_name = ? AND last_seen >= ?
+			AND status <> 'cerrada' -- si vuelve tras cerrarla, es una alerta nueva
 		ORDER BY id DESC LIMIT 1`,
 		c.Domain, c.AgentID, c.EndpointHost, c.ProcessName, fecha(c.Timestamp.Add(-ventana))).Scan(&id)
 	switch {
@@ -198,11 +199,15 @@ func GetDailyCorrelations(limit int) ([]CorrelationMatch, error) {
 
 // GetRecentEvents devuelve los ultimos N eventos para la API
 func GetRecentEvents(limit int) ([]RecentEvent, error) {
+	return consultaEventos(`ORDER BY id DESC LIMIT ?`, limit)
+}
+
+func consultaEventos(condicion string, args ...any) ([]RecentEvent, error) {
 	rows, err := DB.Query(`SELECT id, COALESCE(timestamp, ''), COALESCE(agent_id, ''), COALESCE(os, ''), COALESCE(event_type, ''),
 			COALESCE(severity, ''), COALESCE(source_ip, ''), source_host, source_user, COALESCE(destination_ip, ''), destination_port,
 			COALESCE(domain, ''), COALESCE(process_name, ''), COALESCE(process_guid, ''), process_id, command_line, hash_sha256,
 			parent_image, dns_query_type, sysmon_event_id, COALESCE(raw_message, '')
-		FROM events ORDER BY id DESC LIMIT ?`, limit)
+		FROM events `+condicion, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -236,6 +241,10 @@ func SaveAgent(a Agent) error {
 		ON CONFLICT(agent_id) DO UPDATE SET os = excluded.os, last_seen = excluded.last_seen,
 			hostname = CASE WHEN excluded.hostname = '' THEN agents.hostname ELSE excluded.hostname END`,
 		a.ID, a.OS, a.Hostname, fecha(a.FirstSeen), fecha(a.LastSeen))
+	if err != nil {
+		return err
+	}
+	_, err = DB.Exec(`INSERT OR IGNORE INTO agent_signal (agent_id, slot) VALUES (?, ?)`, a.ID, a.LastSeen.Unix()/SlotSeconds)
 	return err
 }
 
@@ -267,7 +276,17 @@ func GetAgents() ([]Agent, error) {
 
 // PurgeOldEvents elimina eventos y amenazas mas antiguos que los dias indicados
 func PurgeOldEvents(days int) (int64, error) {
-	limite := fecha(time.Now().AddDate(0, 0, -days))
+	corte := time.Now().AddDate(0, 0, -days)
+	limite := fecha(corte)
+	for q, arg := range map[string]any{
+		`DELETE FROM agent_signal WHERE slot < ?`:                                                     corte.Unix() / SlotSeconds,
+		`DELETE FROM sessions WHERE expires_at < ?`:                                                   fecha(time.Now()),
+		`DELETE FROM alert_notes WHERE alert_id IN (SELECT id FROM correlations WHERE last_seen < ?)`: limite,
+	} {
+		if _, err := DB.Exec(q, arg); err != nil {
+			return 0, err
+		}
+	}
 	var total int64
 	for _, q := range []string{`DELETE FROM events WHERE timestamp < ?`, `DELETE FROM correlations WHERE last_seen < ?`} {
 		r, err := DB.Exec(q, limite)

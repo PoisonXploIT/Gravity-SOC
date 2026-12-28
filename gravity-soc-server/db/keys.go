@@ -31,6 +31,11 @@ type Key struct {
 	RevokedAt string
 }
 
+// InvalidKey es un alta que no se puede hacer, explicada para quien la pide
+type InvalidKey string
+
+func (e InvalidKey) Error() string { return string(e) }
+
 // ErrNoKey indica que la clave no existe o esta anulada
 var ErrNoKey = errors.New("clave desconocida o anulada")
 
@@ -46,17 +51,17 @@ func hashClave(clave string) string {
 // CreateKey da de alta una clave y la devuelve. Es la unica vez que se ve.
 func CreateKey(nombre string, rol Role) (string, error) {
 	if !nombreValido.MatchString(nombre) {
-		return "", fmt.Errorf("nombre no valido %q: usa letras sin acento, numeros, punto, guion o _ (64 como mucho)", nombre)
+		return "", InvalidKey("Ese nombre no vale: usa letras sin acento, números, punto, guion o _, sin espacios y 64 como mucho.")
 	}
 	if rol != RoleAgent && rol != RoleReader {
-		return "", fmt.Errorf("tipo de clave no valido: %q", rol)
+		return "", InvalidKey("El tipo de clave tiene que ser agente o lectura.")
 	}
 	var n int
 	if err := DB.QueryRow(`SELECT COUNT(*) FROM api_keys WHERE name = ? AND revoked_at = ''`, nombre).Scan(&n); err != nil {
 		return "", err
 	}
 	if n > 0 {
-		return "", fmt.Errorf("ya hay una clave activa para %q: anulala antes", nombre)
+		return "", InvalidKey("Ya hay una clave activa con ese nombre. Anúlala antes o usa otro.")
 	}
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {

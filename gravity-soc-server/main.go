@@ -54,8 +54,8 @@ func main() {
 	log.Printf("[CONFIG] Webhook: %v", webhookURL != "")
 	avisarClaves()
 
-	servidor := api.NewServer(port)
-	escuchar := servidor.ListenAndServe
+	var opciones api.Options
+	var tlsConfig *tls.Config
 	if tlsApagado() {
 		log.Printf("[TLS] AVISO: GRAVITY_TLS=off. Claves y eventos viajan sin cifrar")
 	} else {
@@ -63,8 +63,11 @@ func main() {
 		if err != nil {
 			log.Fatalf("[TLS] %v", err)
 		}
-		servidor.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
-		escuchar = func() error { return servidor.ListenAndServeTLS("", "") }
+		tlsConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+		opciones.Secure = true
+		if os.Getenv("GRAVITY_TLS_CERT") == "" {
+			opciones.Fingerprint = certs.Fingerprint(cert.Leaf)
+		}
 		log.Printf("[TLS] Huella para los agentes (GRAVITY_SERVER_FINGERPRINT): %s", certs.Fingerprint(cert.Leaf))
 		if time.Until(cert.Leaf.NotAfter) < 30*24*time.Hour {
 			log.Printf("[TLS] AVISO: el certificado caduca el %s", cert.Leaf.NotAfter.Format("02/01/2006"))
@@ -72,6 +75,12 @@ func main() {
 	}
 
 	// 6. Levantar API
+	servidor := api.NewServer(port, opciones)
+	servidor.TLSConfig = tlsConfig
+	escuchar := servidor.ListenAndServe
+	if tlsConfig != nil {
+		escuchar = func() error { return servidor.ListenAndServeTLS("", "") }
+	}
 	go func() {
 		if err := escuchar(); !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("[API] No se puede escuchar en %s: %v", port, err)

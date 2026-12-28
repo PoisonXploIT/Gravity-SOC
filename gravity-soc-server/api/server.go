@@ -5,19 +5,34 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"gravity-soc-server/correlator"
 	"gravity-soc-server/db"
 	"gravity-soc-server/models"
 	"gravity-soc-server/reports"
+	"gravity-soc-server/web"
 )
 
-// NewHandler devuelve las rutas de la API. No hay cabeceras CORS: ninguna web
-// ajena puede usar la API desde un navegador.
-func NewHandler() http.Handler {
+// Options es lo que la API necesita saber de como esta montado el servidor
+type Options struct {
+	Fingerprint string // huella del certificado propio, para dar de alta agentes
+	Secure      bool   // hay TLS: la cookie de sesion solo viaja cifrada
+}
+
+type servidor struct {
+	o        Options
+	entradas *fallos
+}
+
+// NewHandler devuelve las rutas de la API y la interfaz. No hay cabeceras
+// CORS: ninguna web ajena puede usar la API desde un navegador.
+func NewHandler(o Options) http.Handler {
 	mux := http.NewServeMux()
 	f := &fallos{ahora: time.Now}
+	s := &servidor{o: o, entradas: &fallos{ahora: time.Now}}
+	s.rutasUI(mux)
 
 	mux.HandleFunc("GET /api/v1/health", handleHealth)
 	mux.HandleFunc("POST /api/v1/events", f.exige(db.RoleAgent, handleEvent))
@@ -31,19 +46,24 @@ func NewHandler() http.Handler {
 		mux.HandleFunc("GET "+ruta, f.exige(db.RoleReader, h))
 	}
 
+	interfaz := web.Handler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
-		mux.ServeHTTP(w, r)
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		interfaz.ServeHTTP(w, r)
 	})
 }
 
 // NewServer prepara el servidor HTTP con limites de tiempo y tamano, para que
 // una conexion lenta o abandonada no ocupe recursos sin fin.
-func NewServer(addr string) *http.Server {
+func NewServer(addr string, o Options) *http.Server {
 	return &http.Server{
 		Addr:              addr,
-		Handler:           NewHandler(),
+		Handler:           NewHandler(o),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      60 * time.Second,

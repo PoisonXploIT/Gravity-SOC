@@ -46,6 +46,14 @@ func identificar(clave string) (db.Key, error) {
 func (f *fallos) exige(rol db.Role, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		k, err := identificar(r.Header.Get("X-API-Key"))
+		// Quien ha entrado en la interfaz puede consultar lo mismo que un lector
+		if errors.Is(err, db.ErrNoKey) && rol == db.RoleReader && r.Header.Get("X-API-Key") == "" {
+			if u, errSesion := usuarioDeSesion(r); errSesion != nil {
+				err = errSesion
+			} else if u != "" {
+				k, err = db.Key{Name: u, Role: db.RoleReader}, nil
+			}
+		}
 		switch {
 		case errors.Is(err, db.ErrNoKey):
 			if f.apuntar(origen(r)) {
@@ -86,6 +94,13 @@ type fallos struct {
 	inicio time.Time
 	cuenta map[string]int
 	ahora  func() time.Time
+}
+
+// pasado dice si la direccion ya ha superado el limite, sin sumar nada
+func (f *fallos) pasado(ip string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ahora().Sub(f.inicio) < ventanaFallos && f.cuenta[ip] >= maxFallos
 }
 
 // apuntar suma un fallo y dice si la direccion ha pasado el limite

@@ -19,6 +19,10 @@ const ayuda = `Uso:
   gravity-server clave crear lectura NOMBRE   clave para consultar la API
   gravity-server clave lista                  claves dadas de alta
   gravity-server clave anular NOMBRE          deja de servir al momento
+  gravity-server usuario crear NOMBRE         usuario para la interfaz web
+  gravity-server usuario contrasena NOMBRE    le pone una contrasena nueva
+  gravity-server usuario borrar NOMBRE
+  gravity-server usuario lista
   gravity-server huella                       huella del certificado, para los agentes
 
 Usa la base de datos de GRAVITY_DB_PATH (la misma que el servidor). El servidor
@@ -64,7 +68,9 @@ func comando(args []string, out, errOut io.Writer) int {
 	if len(args) == 1 && args[0] == "huella" {
 		return huella(out, errOut)
 	}
-	valido := len(args) >= 2 && args[0] == "clave" &&
+	usuario := len(args) >= 2 && args[0] == "usuario" && (args[1] == "lista" && len(args) == 2 ||
+		(args[1] == "crear" || args[1] == "contrasena" || args[1] == "borrar") && len(args) == 3)
+	valido := usuario || len(args) >= 2 && args[0] == "clave" &&
 		(args[1] == "crear" && len(args) == 4 || args[1] == "anular" && len(args) == 3 || args[1] == "lista" && len(args) == 2)
 	if !valido {
 		if len(args) == 1 && (args[0] == "ayuda" || args[0] == "-h" || args[0] == "--help") {
@@ -89,6 +95,13 @@ func comando(args []string, out, errOut io.Writer) int {
 	defer db.DB.Close()
 
 	var err error
+	if usuario {
+		if err = ordenUsuario(args[1:], out, errOut); err != nil {
+			fmt.Fprintf(errOut, "Error: %v\n", err)
+			return 1
+		}
+		return 0
+	}
 	switch args[1] {
 	case "crear":
 		var clave string
@@ -125,6 +138,30 @@ func comando(args []string, out, errOut io.Writer) int {
 	return 0
 }
 
+func ordenUsuario(args []string, out, errOut io.Writer) error {
+	switch args[0] {
+	case "lista":
+		l, err := db.ListUsers()
+		for _, n := range l {
+			fmt.Fprintln(out, n)
+		}
+		return err
+	case "borrar":
+		return db.DeleteUser(args[1])
+	}
+	hacer := db.CreateUser
+	if args[0] == "contrasena" {
+		hacer = db.ResetUser
+	}
+	c, err := hacer(args[1])
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(errOut, "Contrasena de %q. No se vuelve a mostrar; puedes cambiarla dentro de la interfaz.\n", args[1])
+	fmt.Fprintln(out, c)
+	return nil
+}
+
 // avisarClaves explica en el registro como esta protegida la API
 func avisarClaves() {
 	claves, err := db.ListKeys()
@@ -137,6 +174,9 @@ func avisarClaves() {
 		if k.RevokedAt == "" {
 			activas++
 		}
+	}
+	if u, err := db.ListUsers(); err == nil && len(u) == 0 {
+		log.Printf("[USUARIOS] Nadie puede entrar en la interfaz web. Crea el primero: gravity-server usuario crear NOMBRE")
 	}
 	maestra := os.Getenv("GRAVITY_API_KEY")
 	log.Printf("[CLAVES] Activas: %d", activas)

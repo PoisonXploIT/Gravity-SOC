@@ -193,6 +193,27 @@ GRAVITY_SERVER_URL=https://ip-servidor:8443/api/v1/events GRAVITY_SERVER_FINGERP
 
 Todas las rutas excepto `/health` requieren la cabecera `X-API-Key`. Si no hay ninguna clave, se rechaza todo.
 
+## Interfaz web
+
+![Resumen con la actividad de cada sensor en 24 horas](docs/img/resumen.png)
+
+Va dentro del servidor y no carga nada de internet. El primer usuario se crea en el equipo del servidor; la contrasena se muestra una vez y se puede cambiar dentro:
+
+```bash
+./gravity-server usuario crear ana
+```
+
+Despues, abre `https://ip-del-servidor:8443`. Con el certificado que crea Gravity el navegador avisa de que no lo conoce: es lo esperado. Antes de aceptarlo, comprueba que es el tuyo comparando la huella SHA-256 de la **clave publica** con la de `./gravity-server huella`.
+
+- **Resumen**: que ha pasado en cada sensor y, en rayado, cuando no habia nadie mirando.
+- **Alertas**: que equipo, que programa y que ocurrio alrededor. Se marcan en curso, cerradas o falso positivo, con notas. Si una amenaza cerrada vuelve, abre otra alerta.
+- **Eventos**: busqueda por sensor, tipo, gravedad, fecha o texto, y exportacion a CSV.
+- **Sensores**: alta de equipos con los datos listos para copiar, y anulacion de claves.
+
+![Detalle de una alerta](docs/img/alerta.png)
+
+Las capturas llevan datos inventados. Letra: Atkinson Hyperlegible (SIL OFL 1.1), que distingue bien `l`, `1`, `I`, `O` y `0` en los dominios.
+
 ## Claves
 
 Cada agente tiene la suya, y se puede anular sin tocar las demas:

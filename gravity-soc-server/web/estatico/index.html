@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Gravity SOC</title>
+<link rel="icon" href="icono.svg" type="image/svg+xml">
+<link rel="stylesheet" href="estilo.css">
+<script src="tema.js"></script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<a class="saltar" href="#contenido">Saltar al contenido</a>
+<header id="cabecera" hidden>
+  <a class="marca" href="#/resumen"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M2 12c7 0 7 14 14 14s7-14 14-14"/><circle cx="16" cy="13" r="6"/></svg>Gravity SOC</a>
+  <nav aria-label="Principal">
+    <a href="#/resumen">Resumen</a>
+    <a href="#/alertas">Alertas <span id="cuenta" class="cuenta" hidden></span></a>
+    <a href="#/eventos">Eventos</a>
+    <a href="#/sensores">Sensores</a>
+  </nav>
+  <details class="menu" id="menu">
+    <summary><span id="usuario"></span></summary>
+    <div class="menu-caja">
+      <label for="tema">Tema</label>
+      <select id="tema"><option value="">Como el sistema</option><option value="light">Claro</option><option value="dark">Oscuro</option></select>
+      <a href="#/cuenta">Cambiar contraseña</a>
+      <button type="button" id="salir" class="enlace">Cerrar sesión</button>
+    </div>
+  </details>
+</header>
+<main id="contenido" tabindex="-1"></main>
+<div id="aviso" role="status" aria-live="polite"></div>
+<noscript><p class="vacio">La interfaz necesita JavaScript. Es código propio del servidor y no carga nada de internet.</p></noscript>
+</body>
+</html>

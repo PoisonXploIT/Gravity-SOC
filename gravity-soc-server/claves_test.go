@@ -40,7 +40,7 @@ func TestOrdenesDeClaves(t *testing.T) {
 	if n != 0 || !strings.HasPrefix(clave, "gsoc_") || strings.Count(clave, "\n") != 1 {
 		t.Fatalf("crear: %d %q", n, clave)
 	}
-	if n, _, e := ejecuta("clave", "crear", "agente", "pc-1"); n != 1 || !strings.Contains(e, "ya hay") {
+	if n, _, e := ejecuta("clave", "crear", "agente", "pc-1"); n != 1 || !strings.Contains(e, "Ya hay") {
 		t.Errorf("crear repetida: %d %s", n, e)
 	}
 	if n, _, _ := ejecuta("clave", "crear", "jefe", "pc-2"); n != 1 {
@@ -62,5 +62,30 @@ func TestOrdenesDeClaves(t *testing.T) {
 	}
 	if n, o, _ := ejecuta("ayuda"); n != 0 || !strings.Contains(o, "Uso:") {
 		t.Errorf("ayuda: %d", n)
+	}
+}
+
+func TestOrdenesDeUsuarios(t *testing.T) {
+	t.Setenv("GRAVITY_DB_PATH", filepath.Join(t.TempDir(), "prueba.db"))
+	n, una, _ := ejecuta("usuario", "crear", "ana")
+	if n != 0 || len(strings.TrimSpace(una)) != 20 {
+		t.Fatalf("crear: %d %q", n, una)
+	}
+	if n, _, _ := ejecuta("usuario", "crear", "ana"); n != 1 {
+		t.Errorf("crear repetido: %d", n)
+	}
+	if n, otra, _ := ejecuta("usuario", "contrasena", "ana"); n != 0 || otra == una {
+		t.Errorf("contrasena: %d", n)
+	}
+	if n, o, _ := ejecuta("usuario", "lista"); n != 0 || o != "ana\n" {
+		t.Errorf("lista: %d %q", n, o)
+	}
+	if n, _, _ := ejecuta("usuario", "borrar", "ana"); n != 0 {
+		t.Errorf("borrar: %d", n)
+	}
+	for _, mal := range [][]string{{"usuario", "borrar", "ana"}, {"usuario", "contrasena", "ana"}, {"usuario", "crear", "con espacio"}} {
+		if n, _, _ := ejecuta(mal...); n != 1 {
+			t.Errorf("%v: %d", mal, n)
+		}
 	}
 }
