@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -61,6 +62,11 @@ func TestParseLine(t *testing.T) {
 }
 
 func TestSigueElFichero(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Windows no avisa de los cambios mientras el fichero sigue abierto para
+		// escribir. El agente solo usa este lector en Linux.
+		t.Skip("el lector de log DNS solo se usa en Linux")
+	}
 	ruta := filepath.Join(t.TempDir(), "dns.log")
 	if err := os.WriteFile(ruta, []byte("DNS_ALERT 192.0.2.10 antiguo.invalid A\n"), 0o600); err != nil {
 		t.Fatal(err)
