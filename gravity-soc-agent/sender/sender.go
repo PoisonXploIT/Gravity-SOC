@@ -3,12 +3,18 @@ package sender
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"gravity-soc-agent/models"
@@ -17,8 +23,36 @@ import (
 
 const maxEspera = 30 * time.Second
 
-func cliente() *http.Client {
+// Pin comprueba que el servidor es el nuestro por la huella de su clave
+// publica ("sha256:..."), que muestra "gravity-server huella". Vacia, se usan
+// las autoridades de certificacion del sistema.
+func Pin(huella string) (*tls.Config, error) {
+	if huella == "" {
+		return &tls.Config{MinVersion: tls.VersionTLS12}, nil
+	}
+	quiero, err := hex.DecodeString(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(huella)), "sha256:"))
+	if err != nil || len(quiero) != sha256.Size {
+		return nil, errors.New("la huella debe ser sha256: y 64 cifras hexadecimales")
+	}
+	return &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		// La comprobacion normal se cambia por la de la huella, que es mas
+		// estricta: solo vale esa clave, la firme quien la firme.
+		InsecureSkipVerify: true,
+		VerifyConnection: func(c tls.ConnectionState) error {
+			hay := sha256.Sum256(c.PeerCertificates[0].RawSubjectPublicKeyInfo)
+			if subtle.ConstantTimeCompare(hay[:], quiero) != 1 {
+				return fmt.Errorf("la huella del servidor no coincide (presenta sha256:%x): no se le envia nada", hay)
+			}
+			return nil
+		},
+	}, nil
+}
+
+func cliente(t *tls.Config) *http.Client {
 	return &http.Client{
+		Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: t, ForceAttemptHTTP2: true,
+			TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: 90 * time.Second},
 		Timeout: 10 * time.Second,
 		// Seguir una redireccion convertiria el POST en GET y daria por
 		// entregado un evento que no ha llegado.
@@ -26,10 +60,13 @@ func cliente() *http.Client {
 	}
 }
 
-func enviar(ctx context.Context, c *http.Client, url string, cuerpo []byte) (int, error) {
+// enviar devuelve el codigo de la respuesta y si viene de Gravity. Un HTTP 400
+// tambien lo da un puerto HTTPS al que se le habla en HTTP, y eso no quiere
+// decir que el evento este mal.
+func enviar(ctx context.Context, c *http.Client, url string, cuerpo []byte) (codigo int, deGravity bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(cuerpo))
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if clave := os.Getenv("GRAVITY_API_KEY"); clave != "" {
@@ -37,11 +74,11 @@ func enviar(ctx context.Context, c *http.Client, url string, cuerpo []byte) (int
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-	return resp.StatusCode, nil
+	return resp.StatusCode, resp.Header.Get("Content-Type") == "application/json", nil
 }
 
 // invalido dice si el servidor rechaza el evento por su contenido. Solo
@@ -52,8 +89,8 @@ func invalido(codigo int) bool {
 }
 
 // Run envia los eventos de la cola, en orden, hasta que se cancele ctx
-func Run(ctx context.Context, url string, q *queue.Queue) {
-	c := cliente()
+func Run(ctx context.Context, url string, t *tls.Config, q *queue.Queue) {
+	c := cliente(t)
 	log.Printf("Sender HTTP activo hacia: %s", url)
 
 	espera, fallos := time.Second, 0
@@ -62,14 +99,14 @@ func Run(ctx context.Context, url string, q *queue.Queue) {
 		if ctx.Err() != nil {
 			return
 		}
-		codigo := 0
+		codigo, deGravity := 0, false
 		if err == nil {
-			codigo, err = enviar(ctx, c, url, b)
+			codigo, deGravity, err = enviar(ctx, c, url, b)
 			if err == nil && (codigo < 200 || codigo > 299) {
 				err = fmt.Errorf("L2 responde HTTP %d", codigo)
 			}
 		}
-		if err == nil || invalido(codigo) {
+		if err == nil || deGravity && invalido(codigo) {
 			if err != nil {
 				log.Printf("[WARNING] %v: el evento no es valido y se descarta", err)
 			} else if fallos > 0 {
@@ -97,13 +134,13 @@ func Run(ctx context.Context, url string, q *queue.Queue) {
 
 // Heartbeats envia una senal de vida cada cierto tiempo. No pasa por la cola:
 // una senal atrasada no sirve de nada.
-func Heartbeats(ctx context.Context, url string, cada time.Duration, crear func() models.Event) {
-	c := cliente()
+func Heartbeats(ctx context.Context, url string, tc *tls.Config, cada time.Duration, crear func() models.Event) {
+	c := cliente(tc)
 	t := time.NewTicker(cada)
 	defer t.Stop()
 	for {
 		if b, err := json.Marshal(crear()); err == nil {
-			_, _ = enviar(ctx, c, url, b) // si falla, Run ya lo cuenta en el registro
+			_, _, _ = enviar(ctx, c, url, b) // si falla, Run ya lo cuenta en el registro
 		}
 		select {
 		case <-ctx.Done():

@@ -14,6 +14,17 @@ func ejecuta(args ...string) (int, string, string) {
 	return n, out.String(), errOut.String()
 }
 
+func TestHuella(t *testing.T) {
+	t.Setenv("GRAVITY_DB_PATH", filepath.Join(t.TempDir(), "prueba.db"))
+	n, una, _ := ejecuta("huella")
+	if n != 0 || !strings.HasPrefix(una, "sha256:") || len(strings.TrimSpace(una)) != 71 {
+		t.Fatalf("huella: %d %q", n, una)
+	}
+	if _, otra, _ := ejecuta("huella"); otra != una {
+		t.Errorf("la huella cambia: %q y %q", una, otra)
+	}
+}
+
 func TestOrdenesDeClaves(t *testing.T) {
 	ruta := filepath.Join(t.TempDir(), "prueba.db")
 	t.Setenv("GRAVITY_DB_PATH", ruta)

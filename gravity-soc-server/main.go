@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"gravity-soc-server/api"
+	"gravity-soc-server/certs"
 	"gravity-soc-server/correlator"
 	"gravity-soc-server/db"
 )
@@ -52,10 +54,26 @@ func main() {
 	log.Printf("[CONFIG] Webhook: %v", webhookURL != "")
 	avisarClaves()
 
-	// 6. Levantar API
 	servidor := api.NewServer(port)
+	escuchar := servidor.ListenAndServe
+	if tlsApagado() {
+		log.Printf("[TLS] AVISO: GRAVITY_TLS=off. Claves y eventos viajan sin cifrar")
+	} else {
+		cert, err := certs.Load(configTLS())
+		if err != nil {
+			log.Fatalf("[TLS] %v", err)
+		}
+		servidor.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+		escuchar = func() error { return servidor.ListenAndServeTLS("", "") }
+		log.Printf("[TLS] Huella para los agentes (GRAVITY_SERVER_FINGERPRINT): %s", certs.Fingerprint(cert.Leaf))
+		if time.Until(cert.Leaf.NotAfter) < 30*24*time.Hour {
+			log.Printf("[TLS] AVISO: el certificado caduca el %s", cert.Leaf.NotAfter.Format("02/01/2006"))
+		}
+	}
+
+	// 6. Levantar API
 	go func() {
-		if err := servidor.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		if err := escuchar(); !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("[API] No se puede escuchar en %s: %v", port, err)
 		}
 	}()

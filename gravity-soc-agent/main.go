@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -72,8 +73,16 @@ func main() {
 
 	serverURL := os.Getenv("GRAVITY_SERVER_URL")
 	if serverURL == "" {
-		serverURL = "http://127.0.0.1:8443/api/v1/events"
+		serverURL = "https://127.0.0.1:8443/api/v1/events"
 		log.Printf("[WARNING] GRAVITY_SERVER_URL no configurada. Usando %s", serverURL)
+	}
+
+	tlsConfig, err := sender.Pin(os.Getenv("GRAVITY_SERVER_FINGERPRINT"))
+	if err != nil {
+		log.Fatalf("[CRITICAL] GRAVITY_SERVER_FINGERPRINT: %v", err)
+	}
+	if strings.HasPrefix(strings.ToLower(serverURL), "http:") {
+		log.Printf("[WARNING] La conexion con L2 no va cifrada: usa https:// y GRAVITY_SERVER_FINGERPRINT")
 	}
 
 	var tareas sync.WaitGroup
@@ -101,9 +110,9 @@ func main() {
 			tailer.Run(ctx, logFilePath, agentID, func(e models.Event) error { return cola.Push(e) })
 		})
 	}
-	lanzar(func() { sender.Run(ctx, serverURL, cola) })
+	lanzar(func() { sender.Run(ctx, serverURL, tlsConfig, cola) })
 	lanzar(func() {
-		sender.Heartbeats(ctx, serverURL, 30*time.Second, func() models.Event {
+		sender.Heartbeats(ctx, serverURL, tlsConfig, 30*time.Second, func() models.Event {
 			return models.Event{Timestamp: time.Now().UTC(), AgentID: agentID, OS: runtime.GOOS, EventType: "agent_heartbeat",
 				Severity: "info", RawMessage: "heartbeat_ping", Source: models.Source{Hostname: hostname}}
 		})

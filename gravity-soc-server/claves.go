@@ -6,8 +6,10 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"text/tabwriter"
 
+	"gravity-soc-server/certs"
 	"gravity-soc-server/db"
 )
 
@@ -17,6 +19,7 @@ const ayuda = `Uso:
   gravity-server clave crear lectura NOMBRE   clave para consultar la API
   gravity-server clave lista                  claves dadas de alta
   gravity-server clave anular NOMBRE          deja de servir al momento
+  gravity-server huella                       huella del certificado, para los agentes
 
 Usa la base de datos de GRAVITY_DB_PATH (la misma que el servidor). El servidor
 puede estar en marcha: no hace falta reiniciarlo.
@@ -29,8 +32,38 @@ func rutaDB() string {
 	return "./gravity-soc.db"
 }
 
+func tlsApagado() bool { return strings.EqualFold(os.Getenv("GRAVITY_TLS"), "off") }
+
+func configTLS() certs.Config {
+	c := certs.Config{Cert: os.Getenv("GRAVITY_TLS_CERT"), Key: os.Getenv("GRAVITY_TLS_KEY"), Dir: os.Getenv("GRAVITY_TLS_DIR")}
+	if c.Dir == "" {
+		c.Dir = filepath.Join(filepath.Dir(rutaDB()), "gravity-tls")
+	}
+	if n := os.Getenv("GRAVITY_TLS_NAMES"); n != "" {
+		c.Names = strings.Split(n, ",")
+	}
+	return c
+}
+
+func huella(out, errOut io.Writer) int {
+	c := configTLS()
+	cert, err := certs.Load(c)
+	if err != nil {
+		fmt.Fprintf(errOut, "Error: %v\n", err)
+		return 1
+	}
+	if c.Cert == "" {
+		fmt.Fprintf(errOut, "Certificado de %s. Copia la huella en GRAVITY_SERVER_FINGERPRINT de cada agente:\n", c.Dir)
+	}
+	fmt.Fprintln(out, certs.Fingerprint(cert.Leaf))
+	return 0
+}
+
 // comando atiende las ordenes de consola y devuelve el codigo de salida
 func comando(args []string, out, errOut io.Writer) int {
+	if len(args) == 1 && args[0] == "huella" {
+		return huella(out, errOut)
+	}
 	valido := len(args) >= 2 && args[0] == "clave" &&
 		(args[1] == "crear" && len(args) == 4 || args[1] == "anular" && len(args) == 3 || args[1] == "lista" && len(args) == 2)
 	if !valido {

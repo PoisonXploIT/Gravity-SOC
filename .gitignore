@@ -27,3 +27,7 @@ coverage*.out
 
 # Cola y punto de lectura del agente
 gravity-datos/
+
+# Certificado y clave privada del servidor
+gravity-tls/
+*.pem

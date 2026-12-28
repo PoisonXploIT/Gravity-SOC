@@ -2,6 +2,7 @@ package sender
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -43,6 +45,9 @@ func servidorFalso(t *testing.T, codigos ...int) (string, <-chan recibido) {
 			codigo = codigos[n]
 		}
 		n++
+		if codigo == http.StatusBadRequest {
+			w.Header().Set("Content-Type", "application/json")
+		}
 		if codigo == http.StatusFound {
 			w.Header().Set("Location", "/otra")
 		}
@@ -76,7 +81,7 @@ func cola(t *testing.T, dir string) *queue.Queue {
 func arranca(url string, q *queue.Queue) (parar func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	fin := make(chan struct{})
-	go func() { defer close(fin); Run(ctx, url, q) }()
+	go func() { defer close(fin); Run(ctx, url, nil, q) }()
 	return func() { cancel(); <-fin; q.Close() }
 }
 
@@ -116,6 +121,53 @@ func TestDescartaSoloLoInvalido(t *testing.T) {
 	espera(t, llegan)
 	if r := espera(t, llegan); r.evento.AgentID != "siguiente" {
 		t.Errorf("se esperaba el siguiente evento y llego %q", r.evento.AgentID)
+	}
+}
+
+// Si alguien deja http:// en un servidor que ya usa TLS, Go responde 400. El
+// evento tiene que esperar en la cola, no descartarse.
+func TestHTTPContraUnPuertoHTTPSNoPierdeEventos(t *testing.T) {
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+	q := cola(t, t.TempDir())
+	parar := arranca(strings.Replace(srv.URL, "https:", "http:", 1), q)
+	q.Push(models.Event{AgentID: "a1"})
+	time.Sleep(300 * time.Millisecond)
+	b, err := q.Next(context.Background())
+	if err != nil || !strings.Contains(string(b), "a1") {
+		t.Errorf("el evento ya no esta en la cola: %s, %v", b, err)
+	}
+	parar()
+}
+
+func TestSoloHablaConSuServidor(t *testing.T) {
+	var peticiones atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		peticiones.Add(1)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+	h := sha256.Sum256(srv.Certificate().RawSubjectPublicKeyInfo)
+	buena := fmt.Sprintf("SHA256:%X", h)
+	h[0] ^= 1
+	for _, c := range []struct {
+		nombre, huella string
+		pasa           bool
+	}{{"huella buena", buena, true}, {"otra huella", fmt.Sprintf("sha256:%x", h), false}, {"sin huella, certificado propio", "", false}} {
+		tc, err := Pin(c.huella)
+		if err != nil {
+			t.Fatal(err)
+		}
+		antes := peticiones.Load()
+		codigo, _, err := enviar(context.Background(), cliente(tc), srv.URL, []byte("{}"))
+		if pasa := err == nil && codigo == 202; pasa != c.pasa || (peticiones.Load() > antes) != c.pasa {
+			t.Errorf("%s: HTTP %d, error %v, peticiones %d", c.nombre, codigo, err, peticiones.Load()-antes)
+		}
+	}
+	for _, mala := range []string{"sha256:", "abc", "sha256:" + strings.Repeat("z", 64)} {
+		if _, err := Pin(mala); err == nil {
+			t.Errorf("acepta la huella %q", mala)
+		}
 	}
 }
 
@@ -177,7 +229,7 @@ func TestLatidos(t *testing.T) {
 	fin := make(chan struct{})
 	go func() {
 		defer close(fin)
-		Heartbeats(ctx, url, 10*time.Millisecond, func() models.Event { return models.Event{EventType: "agent_heartbeat"} })
+		Heartbeats(ctx, url, nil, 10*time.Millisecond, func() models.Event { return models.Event{EventType: "agent_heartbeat"} })
 	}()
 	for i := 0; i < 3; i++ {
 		if r := espera(t, llegan); r.evento.EventType != "agent_heartbeat" {

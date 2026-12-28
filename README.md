@@ -33,7 +33,7 @@ Centro de Operaciones de Seguridad (SOC) distribuido, ligero y asimetrico.
               |                       |
               +-----------+-----------+
                           |
-                    HTTP POST + JSON
+                    HTTPS POST + JSON
                     X-API-Key header
 ```
 
@@ -161,7 +161,8 @@ GRAVITY_RETENTION_DAYS=30
 GRAVITY_WEBHOOK_URL=https://hooks.slack.com/services/XXX
 
 # Agente
-GRAVITY_SERVER_URL=http://ip-del-servidor:8443/api/v1/events
+GRAVITY_SERVER_URL=https://ip-del-servidor:8443/api/v1/events
+GRAVITY_SERVER_FINGERPRINT=sha256:la-huella-del-servidor
 GRAVITY_API_KEY=la-clave-de-este-agente
 ```
 
@@ -175,7 +176,7 @@ GRAVITY_API_KEY=la-clave-de-este-agente
 ./gravity-agent.exe
 
 # 3. Arrancar agent en Raspberry Pi
-GRAVITY_SERVER_URL=http://ip-servidor:8443/api/v1/events ./gravity-agent-linux
+GRAVITY_SERVER_URL=https://ip-servidor:8443/api/v1/events GRAVITY_SERVER_FINGERPRINT=sha256:... GRAVITY_API_KEY=... ./gravity-agent-linux
 ```
 
 ## Endpoints API
@@ -208,23 +209,36 @@ La clave se muestra una sola vez; en la base de datos solo queda su SHA-256. En 
 
 `GRAVITY_API_KEY` en el **servidor** sigue funcionando como clave maestra (envia y consulta, con cualquier nombre) para pasar de la 2.0 poco a poco. Cuando cada agente tenga la suya, quitala.
 
-La conexion todavia no va cifrada: usala solo en una red de confianza o dentro de una VPN.
+## Cifrado
+
+La primera vez, el servidor crea su certificado en `gravity-tls/`, junto a la base de datos, y escribe su huella en el registro. Tambien se puede pedir:
+
+```bash
+./gravity-server huella
+```
+
+Esa huella se copia en `GRAVITY_SERVER_FINGERPRINT` de cada agente. Si otro equipo se hace pasar por el servidor, el agente no le envia nada: guarda los eventos y lo cuenta en su registro. Haz copia de `gravity-tls/`: si se pierde, hay una huella nueva y hay que cambiarla en todos los agentes.
+
+Con un certificado propio (`GRAVITY_TLS_CERT` y `GRAVITY_TLS_KEY`, por ejemplo de `tailscale cert`) no hace falta huella. Al renovarlo hay que reiniciar el servidor.
+
+**Al pasar de una version anterior**, cambia `http://` por `https://` en los agentes. Mientras no se cambie, los eventos esperan en su cola.
 
 ## Integracion con sec-dashboard / Splunk
 
 ### Polling desde sec-dashboard
 
 ```bash
+# cert.pem es una copia de gravity-tls/cert.pem (nunca copies clave.pem)
 read -rs CLAVE   # pega una clave de lectura; asi no queda en el historial
 
 # Stats del dia
-curl -H "X-API-Key: $CLAVE" http://servidor:8443/api/v1/stats
+curl --cacert cert.pem -H "X-API-Key: $CLAVE" https://servidor:8443/api/v1/stats
 
 # Correlaciones confirmadas
-curl -H "X-API-Key: $CLAVE" http://servidor:8443/api/v1/correlations
+curl --cacert cert.pem -H "X-API-Key: $CLAVE" https://servidor:8443/api/v1/correlations
 
 # Eventos recientes
-curl -H "X-API-Key: $CLAVE" http://servidor:8443/api/v1/events/recent?limit=100
+curl --cacert cert.pem -H "X-API-Key: $CLAVE" https://servidor:8443/api/v1/events/recent?limit=100
 ```
 
 ### Webhook a sec-dashboard
@@ -247,7 +261,7 @@ Los eventos se pueden reenviar a Splunk desde sec-dashboard o con un script:
 
 ```bash
 # Ejemplo: reenviar correlaciones a Splunk
-curl -H "X-API-Key: $CLAVE" http://servidor:8443/api/v1/correlations | \
+curl --cacert cert.pem -H "X-API-Key: $CLAVE" https://servidor:8443/api/v1/correlations | \
   curl -H "Authorization: Splunk TOKEN" -d @- https://splunk:8088/services/collector
 ```
 
@@ -270,12 +284,17 @@ Tras un corte de luz puede repetirse el ultimo segundo de envios. La correlacion
 | `GRAVITY_DEDUP_WINDOW` | `1h` | Tiempo en el que una amenaza repetida suma a la que ya existe |
 | `GRAVITY_RETENTION_DAYS` | `30` | Dias de retencion de eventos y amenazas |
 | `GRAVITY_WEBHOOK_URL` | (vacio) | Webhook para alertas |
+| `GRAVITY_TLS_DIR` | `gravity-tls`, junto a la base de datos | Donde se guarda el certificado que crea Gravity |
+| `GRAVITY_TLS_NAMES` | (vacio) | Nombres o IP de mas para ese certificado, separados por comas. Solo al crearlo |
+| `GRAVITY_TLS_CERT` / `GRAVITY_TLS_KEY` | (vacio) | Certificado propio |
+| `GRAVITY_TLS` | (vacio) | `off` quita el cifrado. Solo para pruebas en el mismo equipo |
 
 ### Agente (L1)
 
 | Variable | Default | Descripcion |
 |----------|---------|-------------|
-| `GRAVITY_SERVER_URL` | `http://127.0.0.1:8443/api/v1/events` | URL del servidor L2 |
+| `GRAVITY_SERVER_URL` | `https://127.0.0.1:8443/api/v1/events` | URL del servidor L2 |
+| `GRAVITY_SERVER_FINGERPRINT` | (vacio) | Huella del servidor. Vacia, el certificado debe ser de una autoridad reconocida |
 | `GRAVITY_API_KEY` | (vacio) | La clave de este agente |
 | `GRAVITY_LOG_PATH` | `/var/log/soc_alerts.log` | Log DNS (Linux) |
 | `GRAVITY_DATA_DIR` | `gravity-datos` | Carpeta de la cola y del punto de lectura. Una por agente |
