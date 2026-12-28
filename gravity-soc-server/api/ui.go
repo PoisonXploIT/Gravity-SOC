@@ -106,8 +106,10 @@ func cambiaAlerta(w http.ResponseWriter, r *http.Request, usuario string) {
 }
 
 func filtro(r *http.Request) (db.EventFilter, error) {
-	f := db.EventFilter{Text: texto(r, "q"), Agent: texto(r, "sensor"), Type: texto(r, "tipo"), Severity: texto(r, "gravedad"),
-		Before: int64(entero(r, "antes", 0, 1<<53))}
+	f := db.EventFilter{Text: texto(r, "q"), Agent: texto(r, "sensor"), Type: texto(r, "tipo"), Severity: texto(r, "gravedad")}
+	if n, err := strconv.ParseInt(texto(r, "antes"), 10, 64); err == nil {
+		f.Before = n
+	}
 	for nombre, t := range map[string]*time.Time{"desde": &f.From, "hasta": &f.To} {
 		if v := texto(r, nombre); v != "" {
 			var err error
