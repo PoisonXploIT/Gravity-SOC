@@ -14,25 +14,32 @@ import (
 	"gravity-soc-server/reports"
 )
 
-// StartServer levanta un servidor HTTP ligero en el puerto especificado
-func StartServer(port string) {
-	// Rutas existentes
-	http.HandleFunc("/api/v1/events", handleEvent)
-	http.HandleFunc("/api/v1/health", handleHealth)
-	http.HandleFunc("/api/v1/reports/daily", handleDailyReport)
+// NewHandler devuelve las rutas de la API. Usa un mux propio (no el global de
+// net/http) para poder probarlas sin abrir un puerto.
+func NewHandler() http.Handler {
+	mux := http.NewServeMux()
 
-	// Nuevas rutas para integracion con sec-dashboard / Splunk
-	http.HandleFunc("/api/v1/stats", handleStats)
-	http.HandleFunc("/api/v1/correlations", handleCorrelations)
-	http.HandleFunc("/api/v1/events/recent", handleRecentEvents)
+	mux.HandleFunc("/api/v1/events", handleEvent)
+	mux.HandleFunc("/api/v1/health", handleHealth)
+	mux.HandleFunc("/api/v1/reports/daily", handleDailyReport)
+
+	// Rutas para integracion con sec-dashboard / Splunk
+	mux.HandleFunc("/api/v1/stats", handleStats)
+	mux.HandleFunc("/api/v1/correlations", handleCorrelations)
+	mux.HandleFunc("/api/v1/events/recent", handleRecentEvents)
 
 	// CORS basico para sec-dashboard
-	http.HandleFunc("/api/v1/", corsMiddleware)
+	mux.HandleFunc("/api/v1/", corsMiddleware)
 
+	return mux
+}
+
+// StartServer levanta un servidor HTTP ligero en el puerto especificado
+func StartServer(port string) {
 	log.Printf("[API] Receptor L2 escuchando en el puerto %s...", port)
 
 	// En produccion usar ListenAndServeTLS para mTLS
-	err := http.ListenAndServe(port, nil)
+	err := http.ListenAndServe(port, NewHandler())
 	if err != nil {
 		log.Fatalf("Error critico al iniciar el API Server: %v", err)
 	}

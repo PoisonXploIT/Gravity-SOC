@@ -20,6 +20,53 @@ import (
 var unboundRegex = regexp.MustCompile(`(?i)(?:info:\s+)?([0-9a-fA-F:.]+)\s+([a-zA-Z0-9._-]+?)\.?\s+([A-Z0-9]+)\s+IN`)
 var dnsSpyRegex = regexp.MustCompile(`(?i)DNS_ALERT.*?([0-9a-fA-F:.]+).*?([a-zA-Z0-9._-]+).*?(A|AAAA|TXT|CNAME|PTR|MX|SRV|HTTPS|ANY)`)
 
+// parseLine convierte una linea de log DNS en un evento. Devuelve false si la
+// linea no tiene IP, dominio y tipo de consulta.
+func parseLine(text, agentID string, now time.Time) (models.Event, bool) {
+	var ip, domain, qType, severity, eventType string
+
+	// Intentamos primero con la alerta de gravedad alta (dns-spy)
+	if strings.Contains(text, "DNS_ALERT") {
+		matches := dnsSpyRegex.FindStringSubmatch(text)
+		if len(matches) >= 4 {
+			ip = matches[1]
+			domain = matches[2]
+			qType = strings.ToUpper(matches[3])
+			severity = "high"
+			eventType = "dns_alert"
+		}
+	} else {
+		// Evaluamos toda linea restante como trafico general de DNS (unbound)
+		matches := unboundRegex.FindStringSubmatch(text)
+		if len(matches) >= 4 {
+			ip = matches[1]
+			domain = matches[2]
+			qType = strings.ToUpper(matches[3])
+			severity = "info"
+			eventType = "network_dns"
+		}
+	}
+
+	// Normalizar dominio para coincidir con la correlacion de L2
+	domain = strings.TrimSuffix(strings.ToLower(domain), ".")
+
+	if ip == "" || domain == "" || qType == "" {
+		return models.Event{}, false
+	}
+
+	return models.Event{
+		Timestamp:   now,
+		AgentID:     agentID,
+		OS:          "linux",
+		EventType:   eventType,
+		Severity:    severity,
+		Source:      models.Source{IP: ip},
+		Destination: models.Destination{Domain: domain, Port: 53},
+		Payload:     models.Payload{DNSQueryType: qType},
+		RawMessage:  text,
+	}, true
+}
+
 // StartUnboundTailer lee un archivo de log línea a línea sin bloquear y emite structs JSON
 func StartUnboundTailer(ctx context.Context, filepath string, outChan chan<- models.Event) {
 	// Configuración de Tail robusta: sigue rotaciones, no falla si el archivo no existe aún
@@ -52,58 +99,8 @@ func StartUnboundTailer(ctx context.Context, filepath string, outChan chan<- mod
 				continue
 			}
 
-			text := line.Text
-
-			// Variables para extraer los campos del log
-			var ip, domain, qType, severity, eventType string
-
-			// Intentamos primero con la alerta de gravedad alta (dns-spy)
-			if strings.Contains(text, "DNS_ALERT") {
-				matches := dnsSpyRegex.FindStringSubmatch(text)
-				if len(matches) >= 4 {
-					ip = matches[1]
-					domain = matches[2]
-					qType = strings.ToUpper(matches[3])
-					severity = "high"
-					eventType = "dns_alert"
-				}
-			} else {
-				// Evaluamos toda línea restante como tráfico general de DNS (unbound)
-				matches := unboundRegex.FindStringSubmatch(text)
-				if len(matches) >= 4 {
-					ip = matches[1]
-					domain = matches[2]
-					qType = strings.ToUpper(matches[3])
-					severity = "info"
-					eventType = "network_dns"
-				}
-			}
-
-			// Normalizar dominio para coincidir perfectamente con la ventana 5s de correlación L2
-			domain = strings.ToLower(domain)
-			domain = strings.TrimSuffix(domain, ".")
-
-			// Si detectamos correctamente el Regex (tenemos los datos), montamos y mandamos el evento
-			if ip != "" && domain != "" && qType != "" {
-				event := models.Event{
-					Timestamp: time.Now().UTC(),
-					AgentID:   agentID,
-					OS:        "linux",
-					EventType: eventType,
-					Severity:  severity,
-					Source: models.Source{
-						IP: ip,
-					},
-					Destination: models.Destination{
-						Domain: domain,
-						Port:   53,
-					},
-					Payload: models.Payload{
-						DNSQueryType: qType,
-					},
-					RawMessage: text,
-				}
-
+			// Si la linea tiene los datos necesarios, montamos y mandamos el evento
+			if event, ok := parseLine(line.Text, agentID, time.Now().UTC()); ok {
 				// Al canal de memoria concurrente (Cero bloqueo)
 				select {
 				case outChan <- event:
