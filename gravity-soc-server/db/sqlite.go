@@ -97,10 +97,10 @@ func InsertCorrelation(c CorrelationRecord) error {
 
 // StatsDaily representa las metricas diarias
 type StatsDaily struct {
-	TotalEvents     int `json:"total_events"`
-	NetworkAlerts   int `json:"network_alerts"`
-	HostAlerts      int `json:"host_alerts"`
-	Correlations    int `json:"correlations"`
+	TotalEvents   int `json:"total_events"`
+	NetworkAlerts int `json:"network_alerts"`
+	HostAlerts    int `json:"host_alerts"`
+	Correlations  int `json:"correlations"`
 }
 
 // CorrelationMatch representa una amenaza consolidada para el reporte

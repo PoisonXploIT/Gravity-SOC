@@ -26,26 +26,26 @@ func GenerateDailyReport() (string, error) {
 		log.Printf("[REPORTS] Error obteniendo correlaciones: %v", err)
 		return "", err
 	}
-	
+
 	log.Printf("[DEBUG] Correlaciones encontradas por SQL JOIN: %d", len(correlations))
 
 	// 2. Preparar Configuración
 	hostname, _ := os.Hostname()
 	dateStr := time.Now().Format("2006-01-02")
-	
+
 	// Crear carpeta si no existe
 	reportsDir := "./reports"
 	if err := os.MkdirAll(reportsDir, os.ModePerm); err != nil {
 		return "", err
 	}
-	
+
 	fileName := fmt.Sprintf("reporte_%s.pdf", time.Now().Format("20060102"))
 	filePath := filepath.Join(reportsDir, fileName)
 
 	// 3. Crear PDF
 	pdf := fpdf.New("P", "mm", "A4", "")
 	pdf.AddPage()
-	
+
 	// Título / Cabecera
 	pdf.SetFont("Arial", "B", 16)
 	pdf.CellFormat(0, 10, "GRAVITY SOC - Informe Diario de Seguridad", "", 1, "C", false, 0, "")
@@ -61,7 +61,7 @@ func GenerateDailyReport() (string, error) {
 		pdf.SetFont("Arial", "I", 14)
 		pdf.SetTextColor(0, 128, 0) // Verde
 		pdf.CellFormat(0, 20, "SIN AMENAZAS DETECTADAS - Todo despejado.", "", 1, "C", false, 0, "")
-		
+
 		err = pdf.OutputFileAndClose(filePath)
 		if err != nil {
 			return "", err

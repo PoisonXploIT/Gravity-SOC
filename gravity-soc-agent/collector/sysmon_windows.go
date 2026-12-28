@@ -1,4 +1,5 @@
 //go:build windows
+
 package collector
 
 import (
@@ -39,7 +40,7 @@ type SysmonEvent struct {
 func StartSysmonCollector(ctx context.Context, outChan chan<- models.Event) {
 	log.Println("Sensor L1 (Windows) iniciando suscripción ETW/EventLog a Sysmon")
 
-	// NOTA DE ARQUITECTURA: 
+	// NOTA DE ARQUITECTURA:
 	// Usamos wevtutil (polling cada 3s) en lugar de EvtSubscribe (CGO nativo)
 	// para mantener compilación cruzada sin dependencias C.
 
@@ -55,7 +56,7 @@ func parseSysmonEvent(se SysmonEvent, outChan chan<- models.Event, hostname stri
 	}
 
 	eventID := se.System.EventID
-	
+
 	// Mapeo Base ECS
 	event := models.Event{
 		Timestamp: se.System.TimeCreated.SystemTime,
@@ -158,7 +159,7 @@ func toUTF8(b []byte) []byte {
 			nullCount++
 		}
 	}
-	
+
 	// Si más del 10% de los bytes son nulos, asumimos UTF-16LE
 	if len(b) > 0 && float64(nullCount)/float64(len(b)) > 0.10 {
 		u16s := make([]uint16, len(b)/2)
@@ -215,11 +216,11 @@ func startRealSysmonCollector(ctx context.Context, outChan chan<- models.Event) 
 			// Usar wevtutil para capturar eventos de Sysmon recientes sin CGO
 			// Se filtran desde el origen en Windows para reducir overhead
 			query := `*[System[(EventID=1 or EventID=3 or EventID=8 or EventID=11 or EventID=12 or EventID=13 or EventID=22)]]`
-			
+
 			// /c:50 limita al bloque de los últimos 50 eventos (sobrado con nuestras exclusiones)
 			// /rd:true = reverse direction (más recientes primero)
 			cmd := exec.Command("wevtutil", "qe", "Microsoft-Windows-Sysmon/Operational", "/f:xml", "/c:50", "/rd:true", "/q:"+query)
-			
+
 			// Hacemos bypass al output del O.S. (viene sin tag Root y sin salto de línea general)
 			out, err := cmd.Output()
 			if err != nil || len(out) == 0 {
@@ -258,7 +259,7 @@ func startRealSysmonCollector(ctx context.Context, outChan chan<- models.Event) 
 				var se SysmonEvent
 				if err := xml.Unmarshal(singleXML, &se); err != nil {
 					log.Printf("[WARNING] Ignorando evento fallido por sintaxis XML: %v", err)
-					
+
 					// Debug de Emergencia: Imprimir hex de los primeros bytes
 					debugLen := 10
 					if len(singleXML) < 10 {
@@ -271,14 +272,14 @@ func startRealSysmonCollector(ctx context.Context, outChan chan<- models.Event) 
 				if se.System.EventRecordID > lastRecordID {
 					// Guardar marcador de progreso y emitir al pipeline principal
 					lastRecordID = se.System.EventRecordID
-					
+
 					// Escribir checkpoint de forma atomica (temp + rename)
-						buf := make([]byte, 4)
-						binary.LittleEndian.PutUint32(buf, uint32(lastRecordID))
-						tmpFile := checkpointFile + ".tmp"
-						_ = os.WriteFile(tmpFile, buf, 0644)
-						_ = os.Rename(tmpFile, checkpointFile)
-					
+					buf := make([]byte, 4)
+					binary.LittleEndian.PutUint32(buf, uint32(lastRecordID))
+					tmpFile := checkpointFile + ".tmp"
+					_ = os.WriteFile(tmpFile, buf, 0644)
+					_ = os.Rename(tmpFile, checkpointFile)
+
 					parseSysmonEvent(se, outChan, hostname)
 				}
 			}

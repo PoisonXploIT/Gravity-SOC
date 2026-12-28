@@ -66,7 +66,7 @@ func StartHTTPSender(ctx context.Context, serverURL string, inChan <-chan models
 				}
 
 				statusCode := resp.StatusCode
-				
+
 				// Drenar el body completamente para asegurar reutilización de conexión
 				_, _ = io.Copy(io.Discard, resp.Body)
 				resp.Body.Close()

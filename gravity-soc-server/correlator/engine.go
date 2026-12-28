@@ -140,12 +140,12 @@ func sendWebhook(domain string, event models.Event) {
 		// Construir payload manualmente para evitar importar encoding/json aqui
 		// si ya se importa en otros paquetes
 		alert := struct {
-			AlertType   string `json:"alert_type"`
-			Domain      string `json:"domain"`
-			Endpoint    string `json:"endpoint"`
-			Process     string `json:"process"`
-			Severity    string `json:"severity"`
-			Timestamp   string `json:"timestamp"`
+			AlertType string `json:"alert_type"`
+			Domain    string `json:"domain"`
+			Endpoint  string `json:"endpoint"`
+			Process   string `json:"process"`
+			Severity  string `json:"severity"`
+			Timestamp string `json:"timestamp"`
 		}{
 			AlertType: "consolidated_dns_correlation",
 			Domain:    domain,

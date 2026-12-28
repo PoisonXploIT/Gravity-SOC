@@ -31,7 +31,7 @@ func checkAdminPrivileges() {
 
 func main() {
 	log.Println("Iniciando Gravity SOC Agent...")
-	
+
 	checkAdminPrivileges()
 
 	// Contexto cancelable para apagado seguro
@@ -80,13 +80,13 @@ func main() {
 				return
 			case <-ticker.C:
 				evt := models.Event{
-					Timestamp: time.Now().UTC(),
-					AgentID:   agentID,
-					OS:        runtime.GOOS,
-					EventType: "agent_heartbeat",
-					Severity:  "info",
+					Timestamp:  time.Now().UTC(),
+					AgentID:    agentID,
+					OS:         runtime.GOOS,
+					EventType:  "agent_heartbeat",
+					Severity:   "info",
 					RawMessage: "heartbeat_ping",
-					Source: models.Source{Hostname: hostname},
+					Source:     models.Source{Hostname: hostname},
 				}
 				select {
 				case eventsChan <- evt:

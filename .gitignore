@@ -1,0 +1,26 @@
+# Programas compilados
+*.exe
+/bin/
+/dist/
+gravity-soc-server/gravity-server
+gravity-soc-server/gravity-soc-server
+gravity-soc-agent/gravity-agent
+gravity-soc-agent/gravity-agent-*
+gravity-soc-agent/gravity-soc-agent
+
+# Datos locales: pueden contener eventos reales
+*.db
+*.db-shm
+*.db-wal
+reports/*.pdf
+**/reports/*.pdf
+.gravity-checkpoint
+.gravity-checkpoint.tmp
+*.log
+
+# Configuracion con claves
+.env
+
+# Pruebas
+*.test
+coverage*.out

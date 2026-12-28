@@ -53,10 +53,10 @@ func StartUnboundTailer(ctx context.Context, filepath string, outChan chan<- mod
 			}
 
 			text := line.Text
-			
+
 			// Variables para extraer los campos del log
 			var ip, domain, qType, severity, eventType string
-			
+
 			// Intentamos primero con la alerta de gravedad alta (dns-spy)
 			if strings.Contains(text, "DNS_ALERT") {
 				matches := dnsSpyRegex.FindStringSubmatch(text)
@@ -95,7 +95,7 @@ func StartUnboundTailer(ctx context.Context, filepath string, outChan chan<- mod
 						IP: ip,
 					},
 					Destination: models.Destination{
-						Domain: domain, 
+						Domain: domain,
 						Port:   53,
 					},
 					Payload: models.Payload{

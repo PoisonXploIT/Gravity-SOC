@@ -173,8 +173,8 @@ func handleStats(w http.ResponseWriter, r *http.Request) {
 	agentStatus := correlator.GetAgentStatus()
 
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"stats":         stats,
-		"agents":        agentStatus,
+		"stats":              stats,
+		"agents":             agentStatus,
 		"correlation_window": correlator.GetCorrelationWindow(),
 	})
 }
@@ -213,8 +213,8 @@ func handleCorrelations(w http.ResponseWriter, r *http.Request) {
 	}
 
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"total":         len(matches),
-		"correlations":  matches,
+		"total":        len(matches),
+		"correlations": matches,
 	})
 }
 
