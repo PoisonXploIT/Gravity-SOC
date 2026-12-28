@@ -109,6 +109,18 @@ var migraciones = []string{
 		action TEXT NOT NULL,
 		detail TEXT NOT NULL
 	);`,
+
+	// 5: deteccion con listas. sources dice por que salto la alerta; past, si
+	// se encontro al revisar eventos anteriores.
+	`ALTER TABLE correlations ADD COLUMN sources TEXT NOT NULL DEFAULT '[]';
+	ALTER TABLE correlations ADD COLUMN past INTEGER NOT NULL DEFAULT 0;
+	CREATE TABLE domains (
+		domain TEXT PRIMARY KEY,
+		kind TEXT NOT NULL CHECK (kind IN ('permitido', 'vigilado')),
+		note TEXT NOT NULL,
+		user TEXT NOT NULL,
+		created_at TEXT NOT NULL
+	);`,
 }
 
 // migrar lleva la base de datos a la ultima version sin perder datos. Cada

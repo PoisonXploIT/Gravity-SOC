@@ -75,9 +75,27 @@ Centro de Operaciones de Seguridad (SOC) distribuido, ligero y asimetrico.
 
 ## Correlacion de eventos
 
-El motor de correlacion funciona en dos niveles:
+Una alerta puede venir de las listas, de un sensor de red o de los dos:
 
-### 1. Tiempo real (en memoria)
+### 1. Listas de dominios maliciosos
+
+El servidor descarga varias listas y compara con ellas cada consulta DNS y cada conexion que envian los agentes. No hace falta ningun otro sensor.
+
+| Lista | Dominios (dic. 2026) | Se comprueba cada | Condiciones |
+|-------|----------|-------------------|-------------|
+| [HaGeZi Threat Intelligence](https://github.com/hagezi/dns-blocklists), version media | 258.000 | 4 h | GPL-3.0 |
+| [CERT Polska](https://cert.pl/en/warning-list/) | 129.000 | 30 min | Uso libre |
+| [URLhaus](https://github.com/curbengh/urlhaus-filter), por malware-filter | 3.000 | 6 h | CC0 / MIT |
+
+- **Privacidad**: solo se descargan. La comparacion se hace en el servidor.
+- **Repaso**: cuando una lista cambia, se revisan los eventos de los ultimos 7 dias. Muchos dominios se publican horas despues de empezar a usarse.
+- **Si una fuente falla**, se sigue con la ultima copia, que se guarda en `gravity-listas/`. Una descarga vacia o recortada se descarta. A las 48 h sin exito, la interfaz lo avisa.
+- **Tus dominios**: en la pantalla Listas puedes permitir uno que da falsas alarmas o vigilar otro. Lo tuyo manda sobre las listas.
+- **Mas listas**: `GRAVITY_LISTAS_EXTRA="nombre=https://direccion;otra=https://direccion"`, con un dominio por linea, formato hosts o adblock. Sirve, por ejemplo, para ThreatFox con tu clave gratuita de abuse.ch.
+
+Phishing.Database no se incluye porque marca `bit.ly`, `sites.google.com` o `amazon.ie`.
+
+### 2. Sensores de red (en memoria)
 
 ```
 1. Pi Zero detecta DNS_ALERT para "botnet-server.ru" (severity=high)
@@ -92,7 +110,7 @@ El motor de correlacion funciona en dos niveles:
    -> La primera vez se envia el webhook, si esta configurado
 ```
 
-### 2. Historico (SQL)
+### 3. Historico (SQL)
 
 La tabla `correlations` guarda todas las alertas consolidadas con:
 - Timestamp
@@ -208,6 +226,7 @@ Despues, abre `https://ip-del-servidor:8443`. Con el certificado que crea Gravit
 - **Resumen**: que ha pasado en cada sensor y, en rayado, cuando no habia nadie mirando.
 - **Alertas**: que equipo, que programa y que ocurrio alrededor. Se marcan en curso, cerradas o falso positivo, con notas. Si una amenaza cerrada vuelve, abre otra alerta.
 - **Eventos**: busqueda por sensor, tipo, gravedad, fecha o texto, y exportacion a CSV.
+- **Listas**: estado de cada lista de dominios maliciosos y tus dominios permitidos o vigilados.
 - **Sensores**: alta de equipos con los datos listos para copiar, y anulacion de claves.
 
 ![Detalle de una alerta](docs/img/alerta.png)
@@ -305,6 +324,8 @@ Tras un corte de luz puede repetirse el ultimo segundo de envios. La correlacion
 | `GRAVITY_DEDUP_WINDOW` | `1h` | Tiempo en el que una amenaza repetida suma a la que ya existe |
 | `GRAVITY_RETENTION_DAYS` | `30` | Dias de retencion de eventos y amenazas |
 | `GRAVITY_WEBHOOK_URL` | (vacio) | Webhook para alertas |
+| `GRAVITY_LISTAS` | (vacio) | `off` quita las listas de serie |
+| `GRAVITY_LISTAS_EXTRA` | (vacio) | Listas de mas: `nombre=https://...;otra=https://...` |
 | `GRAVITY_TLS_DIR` | `gravity-tls`, junto a la base de datos | Donde se guarda el certificado que crea Gravity |
 | `GRAVITY_TLS_NAMES` | (vacio) | Nombres o IP de mas para ese certificado, separados por comas. Solo al crearlo |
 | `GRAVITY_TLS_CERT` / `GRAVITY_TLS_KEY` | (vacio) | Certificado propio |

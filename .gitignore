@@ -31,3 +31,6 @@ gravity-datos/
 # Certificado y clave privada del servidor
 gravity-tls/
 *.pem
+
+# Listas descargadas
+gravity-listas/

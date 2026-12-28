@@ -11,6 +11,7 @@ import (
 
 	"gravity-soc-server/correlator"
 	"gravity-soc-server/db"
+	"gravity-soc-server/listas"
 )
 
 func (s *servidor) rutasUI(mux *http.ServeMux) {
@@ -20,7 +21,7 @@ func (s *servidor) rutasUI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/ui/yo", conSesion(func(w http.ResponseWriter, _ *http.Request, u string) {
 		enviaJSON(w, map[string]string{"usuario": u})
 	}))
-	mux.HandleFunc("GET /api/v1/ui/resumen", conSesion(resumen))
+	mux.HandleFunc("GET /api/v1/ui/resumen", conSesion(s.resumen))
 	mux.HandleFunc("GET /api/v1/ui/alertas", conSesion(alertas))
 	mux.HandleFunc("GET /api/v1/ui/alertas/{id}", conSesion(alerta))
 	mux.HandleFunc("POST /api/v1/ui/alertas/{id}", conSesion(cambiaAlerta))
@@ -29,9 +30,13 @@ func (s *servidor) rutasUI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/ui/sensores", conSesion(s.sensores))
 	mux.HandleFunc("POST /api/v1/ui/claves", conSesion(s.creaClave))
 	mux.HandleFunc("DELETE /api/v1/ui/claves/{nombre}", conSesion(anulaClave))
+	mux.HandleFunc("GET /api/v1/ui/listas", conSesion(s.verListas))
+	mux.HandleFunc("POST /api/v1/ui/listas/actualizar", conSesion(s.actualizaListas))
+	mux.HandleFunc("POST /api/v1/ui/dominios", conSesion(ponDominio))
+	mux.HandleFunc("DELETE /api/v1/ui/dominios/{dominio}", conSesion(quitaDominio))
 }
 
-func resumen(w http.ResponseWriter, _ *http.Request, _ string) {
+func (s *servidor) resumen(w http.ResponseWriter, _ *http.Request, _ string) {
 	o, err := db.GetOverview(time.Now())
 	if err != nil {
 		falla(w, err)
@@ -40,7 +45,8 @@ func resumen(w http.ResponseWriter, _ *http.Request, _ string) {
 	enviaJSON(w, struct {
 		db.Overview
 		Agents []correlator.AgentInfo `json:"agents"`
-	}{o, correlator.GetAgentStatus()})
+		Listas []listas.Estado        `json:"listas"`
+	}{o, correlator.GetAgentStatus(), s.estadoListas()})
 }
 
 func entero(r *http.Request, nombre string, defecto, max int) int {

@@ -21,6 +21,7 @@ type Alert struct {
 	Endpoint  string `json:"endpoint"`
 	Process   string `json:"process"`
 	Severity  string `json:"severity"`
+	Sources   string `json:"sources"` // listas o sensores que lo marcan
 	Timestamp string `json:"timestamp"`
 	Text      string `json:"text"`
 }

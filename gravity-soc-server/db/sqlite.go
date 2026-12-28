@@ -74,6 +74,7 @@ type CorrelationRecord struct {
 	ProcessName  string
 	ProcessGUID  string
 	AgentID      string
+	Sources      []string // por que se considera maliciosa
 }
 
 // SaveCorrelation guarda una amenaza. Si la misma (dominio, equipo y proceso)
@@ -87,15 +88,16 @@ func SaveCorrelation(c CorrelationRecord, ventana time.Duration) (bool, error) {
 	defer tx.Rollback()
 
 	var id int64
-	err = tx.QueryRow(`SELECT id FROM correlations
-		WHERE domain = ? AND agent_id = ? AND endpoint_host = ? AND process_name = ? AND last_seen >= ?
+	var fuentes string
+	err = tx.QueryRow(`SELECT id, sources FROM correlations
+		WHERE domain = ? AND agent_id = ? AND endpoint_host = ? AND endpoint_ip = ? AND process_name = ? AND last_seen >= ? AND timestamp <= ?
 			AND status <> 'cerrada' -- si vuelve tras cerrarla, es una alerta nueva
 		ORDER BY id DESC LIMIT 1`,
-		c.Domain, c.AgentID, c.EndpointHost, c.ProcessName, fecha(c.Timestamp.Add(-ventana))).Scan(&id)
+		c.Domain, c.AgentID, c.EndpointHost, c.EndpointIP, c.ProcessName, fecha(c.Timestamp.Add(-ventana)), fecha(c.Timestamp.Add(ventana))).Scan(&id, &fuentes)
 	switch {
 	case err == nil:
-		if _, err := tx.Exec(`UPDATE correlations SET hits = hits + 1, last_seen = MAX(last_seen, ?) WHERE id = ?`,
-			fecha(c.Timestamp), id); err != nil {
+		if _, err := tx.Exec(`UPDATE correlations SET hits = hits + 1, last_seen = MAX(last_seen, ?), timestamp = MIN(timestamp, ?), sources = ? WHERE id = ?`,
+			fecha(c.Timestamp), fecha(c.Timestamp), textoFuentes(unir(leeFuentes(fuentes), c.Sources)), id); err != nil {
 			return false, err
 		}
 		return false, tx.Commit()
@@ -104,9 +106,9 @@ func SaveCorrelation(c CorrelationRecord, ventana time.Duration) (bool, error) {
 	}
 
 	if _, err := tx.Exec(`INSERT INTO correlations
-			(timestamp, last_seen, hits, domain, endpoint_host, endpoint_ip, process_name, process_guid, agent_id)
-		VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?)`,
-		fecha(c.Timestamp), fecha(c.Timestamp), c.Domain, c.EndpointHost, c.EndpointIP, c.ProcessName, c.ProcessGUID, c.AgentID); err != nil {
+			(timestamp, last_seen, hits, domain, endpoint_host, endpoint_ip, process_name, process_guid, agent_id, sources)
+		VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
+		fecha(c.Timestamp), fecha(c.Timestamp), c.Domain, c.EndpointHost, c.EndpointIP, c.ProcessName, c.ProcessGUID, c.AgentID, textoFuentes(c.Sources)); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()

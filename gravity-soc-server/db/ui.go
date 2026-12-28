@@ -19,8 +19,10 @@ const abiertas = `status IN ('nueva', 'en_curso')`
 // Alert es una amenaza confirmada, con su estado
 type Alert struct {
 	CorrelationMatch
-	ProcessGUID string `json:"process_guid"`
-	Status      string `json:"status"`
+	ProcessGUID string   `json:"process_guid"`
+	Status      string   `json:"status"`
+	Sources     []string `json:"sources"` // listas o sensores que la marcan
+	Past        bool     `json:"past"`    // encontrada al revisar eventos anteriores
 }
 
 // Note es un cambio de estado o un comentario de una alerta
@@ -51,7 +53,7 @@ func filtroTexto(q string, columnas ...string) (string, []any) {
 
 func consultaAlertas(condicion string, args ...any) ([]Alert, error) {
 	rows, err := DB.Query(`SELECT id, COALESCE(timestamp, ''), last_seen, hits, COALESCE(domain, ''), COALESCE(endpoint_host, ''),
-			COALESCE(endpoint_ip, ''), COALESCE(process_name, ''), COALESCE(process_guid, ''), COALESCE(agent_id, ''), status
+			COALESCE(endpoint_ip, ''), COALESCE(process_name, ''), COALESCE(process_guid, ''), COALESCE(agent_id, ''), status, sources, past
 		FROM correlations `+condicion, args...)
 	if err != nil {
 		return nil, err
@@ -60,10 +62,12 @@ func consultaAlertas(condicion string, args ...any) ([]Alert, error) {
 	l := []Alert{}
 	for rows.Next() {
 		var a Alert
+		var fuentes string
 		if err := rows.Scan(&a.ID, &a.Timestamp, &a.LastSeen, &a.Hits, &a.Domain, &a.Host, &a.IP, &a.Process, &a.ProcessGUID,
-			&a.AgentID, &a.Status); err != nil {
+			&a.AgentID, &a.Status, &fuentes, &a.Past); err != nil {
 			return nil, err
 		}
+		a.Sources = leeFuentes(fuentes)
 		a.EventType = "consolidated_alert"
 		l = append(l, a)
 	}

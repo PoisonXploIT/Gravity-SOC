@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"gravity-soc-server/certs"
 	"gravity-soc-server/correlator"
 	"gravity-soc-server/db"
+	"gravity-soc-server/listas"
 )
 
 func main() {
@@ -32,6 +34,28 @@ func main() {
 	// Sensores conocidos antes del reinicio
 	if err := correlator.LoadAgents(); err != nil {
 		log.Printf("[SENSORES] No se pudo leer la lista de sensores: %v", err)
+	}
+
+	// Listas de dominios maliciosos
+	fuentes, err := listas.Configurar(os.Getenv("GRAVITY_LISTAS"), os.Getenv("GRAVITY_LISTAS_EXTRA"))
+	if err != nil {
+		log.Fatalf("[CONFIG] %v", err)
+	}
+	gestor, err := listas.Nuevo(filepath.Join(filepath.Dir(rutaDB()), "gravity-listas"), fuentes)
+	if err != nil {
+		log.Fatalf("[LISTAS] %v", err)
+	}
+	if err := correlator.LoadDomains(); err != nil {
+		log.Fatalf("[LISTAS] No se pueden leer los dominios propios: %v", err)
+	}
+	correlator.UseLists(gestor.Buscar)
+	gestor.AlCambiar = correlator.Review
+	ctxListas, pararListas := context.WithCancel(context.Background())
+	defer pararListas()
+	if len(fuentes) == 0 {
+		log.Printf("[LISTAS] AVISO: sin listas de dominios maliciosos (GRAVITY_LISTAS=off)")
+	} else {
+		go gestor.Run(ctxListas)
 	}
 
 	// 2. Iniciar limpieza del cache de correlacion
@@ -54,7 +78,7 @@ func main() {
 	log.Printf("[CONFIG] Webhook: %v", webhookURL != "")
 	avisarClaves()
 
-	var opciones api.Options
+	opciones := api.Options{Lists: gestor}
 	var tlsConfig *tls.Config
 	if tlsApagado() {
 		log.Printf("[TLS] AVISO: GRAVITY_TLS=off. Claves y eventos viajan sin cifrar")

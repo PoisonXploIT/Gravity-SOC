@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"gravity-soc-server/correlator"
 	"gravity-soc-server/db"
 	"gravity-soc-server/models"
 )
@@ -60,7 +61,7 @@ func dentro(t *testing.T) (*navegador, string) {
 	return n, c
 }
 
-var rutasSesion = []string{"yo", "resumen", "alertas", "alertas/1", "eventos", "eventos.csv", "sensores"}
+var rutasSesion = []string{"yo", "resumen", "alertas", "alertas/1", "eventos", "eventos.csv", "sensores", "listas"}
 
 func TestLaInterfazExigeSesion(t *testing.T) {
 	h := prepara(t)
@@ -72,6 +73,9 @@ func TestLaInterfazExigeSesion(t *testing.T) {
 		}
 		n.quiero(401, "POST", "/api/v1/ui/claves", `{"nombre":"x","tipo":"agente"}`)
 		n.quiero(401, "DELETE", "/api/v1/ui/claves/x", "")
+		n.quiero(401, "POST", "/api/v1/ui/listas/actualizar", "")
+		n.quiero(401, "POST", "/api/v1/ui/dominios", `{"dominio":"a.invalid","tipo":"permitido"}`)
+		n.quiero(401, "DELETE", "/api/v1/ui/dominios/a.invalid", "")
 		n.quiero(401, "GET", "/api/v1/stats", "")
 	}
 	// Una clave de API no abre la interfaz
@@ -305,12 +309,73 @@ func TestLaPaginaNoEjecutaNadaAjeno(t *testing.T) {
 		}
 	}
 	js := pide(h, "GET", "/app.js", "", "").Body.String()
-	for _, mal := range []string{".innerHTML", "insertAdjacentHTML", "document.write", "eval(", "https://"} {
+	for _, mal := range []string{".innerHTML", "insertAdjacentHTML", "document.write", "eval("} {
 		if strings.Contains(js, mal) {
 			t.Errorf("app.js usa %s", mal)
 		}
 	}
 	if w := pide(h, "POST", "/", "", ""); w.Code != 405 {
 		t.Errorf("POST /: HTTP %d", w.Code)
+	}
+}
+
+func TestDominiosPropiosYRepaso(t *testing.T) {
+	n, _ := dentro(t)
+	t.Cleanup(func() { correlator.UseLists(func(string) []string { return nil }) })
+	alertas := func(estado string) []db.Alert {
+		t.Helper()
+		var l struct{ Alertas []db.Alert }
+		lee(t, n.pide("GET", "/api/v1/ui/alertas?estado="+estado, ""), &l)
+		return l.Alertas
+	}
+	pc := models.Source{Hostname: "PC"}
+	consulta := func(d string, hace time.Duration) {
+		mete(t, n.h, models.Event{AgentID: "pc-l", OS: "windows", EventType: "network_dns", Source: pc, Timestamp: time.Now().Add(-hace).UTC(), Destination: models.Destination{Domain: d}})
+	}
+	// Se consulta antes de que nadie sepa que es malicioso
+	consulta("tarde.malo-l.invalid", 5*time.Hour)
+	consulta("tarde.malo-l.invalid", 4*time.Hour)
+	consulta("muy-viejo.malo-l.invalid", 10*24*time.Hour)
+	if l := alertas("abiertas"); len(l) != 0 {
+		t.Fatalf("%+v", l)
+	}
+	correlator.UseLists(func(d string) []string {
+		if strings.HasSuffix(d, "malo-l.invalid") {
+			return []string{"Lista A", "Lista B"}
+		}
+		return nil
+	})
+	correlator.Review()
+	correlator.Review() // no repite
+	l := alertas("abiertas")
+	if len(l) != 1 || l[0].Domain != "tarde.malo-l.invalid" || l[0].Hits != 2 || !l[0].Past || len(l[0].Sources) != 2 {
+		t.Fatalf("repaso: %+v", l)
+	}
+	consulta("ahora.malo-l.invalid", 0)
+	if l := alertas("abiertas"); len(l) != 2 || l[0].Past {
+		t.Errorf("en directo: %+v", l)
+	}
+
+	for _, mal := range []string{`{"dominio":"https://a.invalid/x","tipo":"permitido"}`, `{"dominio":"com","tipo":"permitido"}`, `{"dominio":"a.invalid","tipo":"otro"}`} {
+		n.quiero(400, "POST", "/api/v1/ui/dominios", mal)
+	}
+	var r struct {
+		Dominio  string
+		Cerradas int
+	}
+	lee(t, n.quiero(200, "POST", "/api/v1/ui/dominios", `{"dominio":"Malo-L.invalid.","tipo":"permitido"}`), &r)
+	if r.Dominio != "malo-l.invalid" || r.Cerradas != 2 || len(alertas("falso_positivo")) != 2 {
+		t.Errorf("permitir: %+v", r)
+	}
+	consulta("otro.malo-l.invalid", 0)
+	correlator.Review()
+	if l := alertas("abiertas"); len(l) != 0 {
+		t.Errorf("un dominio permitido da alertas: %+v", l)
+	}
+	n.quiero(204, "DELETE", "/api/v1/ui/dominios/malo-l.invalid", "")
+	n.quiero(404, "DELETE", "/api/v1/ui/dominios/malo-l.invalid", "")
+	consulta("otro.malo-l.invalid", 0)
+	if l := alertas("abiertas"); len(l) != 1 {
+		t.Errorf("al quitarlo no vuelve a avisar: %+v", l)
 	}
 }

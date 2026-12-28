@@ -10,6 +10,7 @@ import (
 
 	"gravity-soc-server/correlator"
 	"gravity-soc-server/db"
+	"gravity-soc-server/listas"
 	"gravity-soc-server/models"
 	"gravity-soc-server/reports"
 	"gravity-soc-server/web"
@@ -19,6 +20,7 @@ import (
 type Options struct {
 	Fingerprint string // huella del certificado propio, para dar de alta agentes
 	Secure      bool   // hay TLS: la cookie de sesion solo viaja cifrada
+	Lists       *listas.Gestor
 }
 
 type servidor struct {

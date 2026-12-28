@@ -133,18 +133,21 @@ async function verResumen() {
     : d.new ? `${plural(d.new, 'alerta', 'alertas')} sin revisar`
       : d.in_progress ? `Nada nuevo. ${plural(d.in_progress, 'alerta', 'alertas')} en curso`
         : mal.length ? 'Sin alertas abiertas, pero falta vigilancia' : 'Sin alertas abiertas';
+  const viejas = d.listas.filter(x => x.vieja), sinListas = !d.listas.some(x => x.dominios);
   const cobertura = !d.agents.length ? ['Da de alta el primero en ', h('a', { href: '#/sensores' }, 'Sensores'), ' y aquí verás su actividad.']
     : !mal.length ? [d.agents.length === 1 ? 'El sensor está en línea.' : `Los ${d.agents.length} sensores están en línea.`]
       : [`${d.agents.length - mal.length} de ${d.agents.length} sensores en línea. `, mal.length === 1 ? h('b', {}, mal[0].agent_id) : `${mal.length} sensores`,
         mal.length === 1 ? ' no da señal desde ' : ' no dan señal, el último desde ', fecha(mal.map(a => a.last_seen).sort().at(-1)), '.'];
   return [
-    h('div', { class: 'fila-titulo' }, h('div', { class: 'titular' }, h('h1', {}, frase), h('p', {}, cobertura)),
+    h('div', { class: 'fila-titulo' }, h('div', { class: 'titular' }, h('h1', {}, frase), h('p', {}, cobertura),
+      sinListas ? h('p', { class: 'error' }, 'No hay ninguna lista de dominios maliciosos cargada. ', h('a', { href: '#/listas' }, 'Ver listas'))
+        : viejas.length > 0 && h('p', { class: 'error' }, `Sin actualizar desde hace más de dos días: ${viejas.map(x => x.nombre).join(', ')}. `, h('a', { href: '#/listas' }, 'Ver listas'))),
       d.agents.length > 0 && h('a', { class: 'boton', href: '/api/v1/reports/daily.pdf', download: true }, 'Descargar informe de hoy (PDF)')),
     d.agents.length > 0 && franja(d),
     h('div', { class: 'dos' },
       h('section', {}, h('h2', {}, 'Alertas de las últimas 24 horas'),
         d.alerts.length ? [h('ul', { class: 'alertas' }, d.alerts.slice(0, 8).map(a => lineaAlerta(a))), d.alerts.length > 8 && h('p', { class: 'explica' }, h('a', { href: '#/alertas?estado=' }, 'Ver todas las alertas'))]
-          : h('div', { class: 'vacio' }, h('b', {}, 'Ninguna alerta'), h('p', {}, 'Salta una cuando un equipo consulta un dominio que un sensor de red ha marcado como malicioso.'))),
+          : h('div', { class: 'vacio' }, h('b', {}, 'Ninguna alerta'), h('p', {}, 'Salta una cuando un equipo consulta un dominio que está en las ', h('a', { href: '#/listas' }, 'listas de dominios maliciosos'), ' o que un sensor de red ha marcado.'))),
       h('div', { class: 'pila' }, recuento('Dominios con más alertas, 7 días', d.domains, true), recuento('Equipos con más alertas, 7 días', d.hosts)))];
 }
 
@@ -227,6 +230,14 @@ async function verAlertas(id, p) {
     detalle ? verDetalle(detalle) : h('section', { class: 'vacio' }, l.alertas.length > 0 && [h('b', {}, 'Elige una alerta'), h('p', {}, 'Aquí verás qué pasó, qué programa fue y los eventos de alrededor.')]));
 }
 
+const ESTADOS_ABIERTOS = new Set(['nueva', 'en_curso']);
+const enumera = l => new Intl.ListFormat('es').format(l);
+function segun(a, marca) {
+  const listas = a.sources.filter(x => !x.startsWith('Sensor ')), sensores = a.sources.filter(x => x.startsWith('Sensor ')).map(x => x.slice(7));
+  if (!a.sources.length) return marca ? ['El sensor ', h('b', {}, marca.agent_id), ' lo había marcado como malicioso.'] : 'Un sensor de red lo había marcado como malicioso.';
+  return [listas.length > 0 && ['Está en ', h('b', {}, enumera(listas)), '.'], listas.length > 0 && sensores.length > 0 && ' ', sensores.length > 0 && [sensores.length === 1 ? 'Lo marcó el sensor ' : 'Lo marcaron los sensores ', h('b', {}, enumera(sensores)), '.']];
+}
+
 const desactiva = t => t.replace(/\./g, '[.]');
 
 function verDetalle({ alerta: a, notas, eventos }) {
@@ -252,10 +263,17 @@ function verDetalle({ alerta: a, notas, eventos }) {
     h('div', {}, h('p', { class: 'solo-movil' }, h('a', { href: '#/alertas?' + new URLSearchParams(filtroAlertas) }, 'Volver a la lista')), estado(...ESTADOS[a.status]),
       h('h1', {}, h('span', { class: 'mono' }, a.domain)),
       h('p', { class: 'explica' }, h('b', {}, equipo(a)), ' ha consultado este dominio con ', h('b', {}, prog), '. ',
-        marca ? ['El sensor ', h('b', {}, marca.agent_id), ' lo había marcado como malicioso. '] : 'Un sensor de red lo había marcado como malicioso. ',
-        a.hits === 1 ? ['Se ha visto una vez, ', fecha(a.timestamp), '.'] : [`Se ha visto ${N.format(a.hits)} veces, entre `, fecha(a.timestamp), ' y ', fecha(a.last_seen), '.']),
+        segun(a, marca), ' ',
+        a.hits === 1 ? ['Se ha visto una vez, ', fecha(a.timestamp), '.'] : [`Se ha visto ${N.format(a.hits)} veces, entre `, fecha(a.timestamp), ' y ', fecha(a.last_seen), '.'],
+        a.past && ' Se encontró al revisar eventos ya guardados: el dominio se añadió a las listas después o se instalaron más tarde.'),
       h('div', { class: 'acciones' }, h('button', { type: 'button', onclick: () => copia(indicadores, 'Indicadores') }, 'Copiar indicadores'),
-        h('a', { class: 'boton', href: '#/eventos?' + new URLSearchParams({ sensor: a.agent_id, desde: new Date(Date.parse(a.timestamp) - 3e5).toISOString().slice(0, 19) + 'Z', hasta: new Date(Date.parse(a.last_seen) + 3e5).toISOString().slice(0, 19) + 'Z' }) }, 'Ver todo lo que hizo el equipo'))),
+        h('a', { class: 'boton', href: '#/eventos?' + new URLSearchParams({ sensor: a.agent_id, desde: new Date(Date.parse(a.timestamp) - 3e5).toISOString().slice(0, 19) + 'Z', hasta: new Date(Date.parse(a.last_seen) + 3e5).toISOString().slice(0, 19) + 'Z' }) }, 'Ver todo lo que hizo el equipo'),
+        ESTADOS_ABIERTOS.has(a.status) && h('button', { type: 'button', onclick: async e => {
+          if (!confirm(`¿Permitir «${a.domain}» y sus subdominios? No volverán a dar alertas en ningún equipo, y las abiertas pasarán a falso positivo. Puedes quitarlo en Listas.`)) return;
+          e.target.disabled = true;
+          try { const r = await api('dominios', { metodo: 'POST', cuerpo: { dominio: a.domain, tipo: 'permitido', nota: '' } }); avisa(`Dominio permitido. ${plural(r.cerradas, 'alerta pasa', 'alertas pasan')} a falso positivo.`); await pinta(); actualizaCuenta(); }
+          catch (x) { if (!caducada(x)) avisa(x.message); e.target.disabled = false; }
+        } }, 'Permitir este dominio'))),
     h('section', {}, h('h2', {}, 'Programa y equipo'), h('dl', { class: 'datos explica' },
       dato('Equipo', a.host || 'Sin nombre'), dato('IP', a.ip, true), dato('Sensor', a.agent_id), dato('Programa', a.process, true),
       dato('Línea de comandos', inicio?.command_line, true), dato('Lo inició', inicio?.parent_image, true), dato('Usuario', inicio?.source_user), dato('Hash', inicio?.hash_sha256, true)),
@@ -331,7 +349,7 @@ async function verSensores() {
     zona, h('section', { class: 'caja' }, h('h2', {}, 'Dar de alta'), form, error),
     d.sensores.length ? h('div', { class: 'tabla' }, h('table', {}, h('thead', {}, h('tr', {}, ['Sensor', 'Estado', 'Última señal', 'Equipo', 'Clave', ''].map(x => h('th', { scope: 'col' }, x)))),
       h('tbody', {}, d.sensores.map(x => h('tr', {}, h('td', {}, x.status === 'waiting' ? x.agent_id : h('a', { href: '#/eventos?sensor=' + encodeURIComponent(x.agent_id) }, x.agent_id)), h('td', {}, estado(...SENSOR[x.status])),
-        h('td', {}, x.status === 'waiting' ? '' : fecha(x.last_seen)), h('td', {}, [x.hostname, { windows: 'Windows', linux: 'Linux' }[x.os] || x.os].filter(Boolean).join(', ')), h('td', {}, claveTexto(x)), h('td', {}, x.key === 'activa' && anula(x.agent_id, 'El sensor'))))))) : h('div', { class: 'vacio' }, h('b', {}, 'Todavía no hay sensores'), h('p', {}, 'Crea una clave para el primer equipo. Te daré los datos que hay que poner en su agente.')),
+        h('td', { 'data-t': x.status !== 'waiting' && 'Señal' }, x.status === 'waiting' ? '' : fecha(x.last_seen)), h('td', {}, [x.hostname, { windows: 'Windows', linux: 'Linux' }[x.os] || x.os].filter(Boolean).join(', ')), h('td', { 'data-t': 'Clave:' }, claveTexto(x)), h('td', {}, x.key === 'activa' && anula(x.agent_id, 'El sensor'))))))) : h('div', { class: 'vacio' }, h('b', {}, 'Todavía no hay sensores'), h('p', {}, 'Crea una clave para el primer equipo. Te daré los datos que hay que poner en su agente.')),
     d.lectores.length > 0 && h('section', { class: 'explica' }, h('h2', {}, 'Paneles con acceso de solo lectura'), h('ul', { class: 'alertas' }, d.lectores.map(x => h('li', { class: 'fila-titulo' }, h('span', {}, x.name, ' ', h('span', { class: 'suave' }, x.last_used ? ['usada ', fecha(x.last_used)] : 'sin usar')), anula(x.name, 'El panel')))))];
 }
 
@@ -341,9 +359,33 @@ function claveNueva(r, para) {
     h('pre', { class: 'secreto' }, lineas), h('div', { class: 'acciones' }, h('button', { type: 'button', class: 'principal', onclick: () => copia(lineas, 'Datos') }, 'Copiar'), h('button', { type: 'button', onclick: e => e.target.closest('.caja').remove() }, 'Ya la he guardado')));
 }
 
+/* ---------- listas ---------- */
+
+async function verListas() {
+  const d = await api('listas');
+  const sinFecha = t => t.startsWith('0001');
+  const estadoLista = x => x.vieja && !sinFecha(x.comprobada) ? estado('critica', 'mal', 'Sin actualizar') : !x.dominios ? estado('aviso', 'reloj', x.error ? 'No se pudo descargar' : 'Descargando') : x.error ? estado('aviso', 'reloj', 'Reintentando') : estado('bien', 'bien', 'Al día');
+  const actualizar = h('button', { type: 'button', onclick: async e => {
+    e.target.disabled = true;
+    try { await api('listas/actualizar', { metodo: 'POST' }); avisa('Comprobando todas las listas. Tarda unos segundos.'); setTimeout(() => { if (location.hash === '#/listas') pinta(); }, 6000); }
+    catch (x) { if (!caducada(x)) avisa(x.message); e.target.disabled = false; }
+  } }, 'Actualizar ahora');
+  const [form, error] = formulario({}, [campo('Dominio (incluye sus subdominios)', h('input', { name: 'dominio', required: true, placeholder: 'ejemplo.com', autocapitalize: 'none', spellcheck: 'false' })),
+    campo('Qué hacer', lista('tipo', 'vigilado', [['vigilado', 'Avisar siempre'], ['permitido', 'No avisar nunca']])), h('button', { class: 'principal' }, 'Guardar dominio')],
+  async x => { const r = await api('dominios', { metodo: 'POST', cuerpo: { ...x, nota: '' } }); avisa(`«${r.dominio}» guardado.${r.cerradas ? ` ${plural(r.cerradas, 'alerta pasa', 'alertas pasan')} a falso positivo.` : ''}`); await pinta(); actualizaCuenta(); });
+  const quita = n => h('button', { type: 'button', onclick: async e => { e.target.disabled = true; try { await api('dominios/' + encodeURIComponent(n), { metodo: 'DELETE' }); avisa(`«${n}» quitado.`); pinta(); } catch (x) { if (!caducada(x)) avisa(x.message); e.target.disabled = false; } } }, 'Quitar');
+  return [h('div', { class: 'fila-titulo' }, h('div', { class: 'titular' }, h('h1', {}, 'Listas'), h('p', { class: 'suave' }, 'Dominios maliciosos conocidos. El servidor las descarga y compara aquí dentro: nadie de fuera sabe qué consultan tus equipos.')), d.listas.length > 0 && actualizar),
+    d.listas.length ? h('div', { class: 'tabla' }, h('table', {}, h('thead', {}, h('tr', {}, ['Lista', 'Estado', 'Dominios', 'Último cambio', 'Última comprobación'].map(x => h('th', { scope: 'col' }, x)))),
+      h('tbody', {}, d.listas.map(x => h('tr', {}, h('td', {}, x.web ? h('a', { href: x.web, target: '_blank', rel: 'noreferrer' }, x.nombre) : x.nombre), h('td', { title: x.error }, estadoLista(x), x.error && h('div', { class: 'suave' }, x.error)),
+        h('td', { class: 'num', 'data-t': 'Dominios:' }, N.format(x.dominios)), h('td', { 'data-t': !sinFecha(x.cambio) && 'Cambió' }, sinFecha(x.cambio) ? '' : fecha(x.cambio)), h('td', { 'data-t': !sinFecha(x.comprobada) && 'Comprobada' }, sinFecha(x.comprobada) ? '' : fecha(x.comprobada))))))) : h('div', { class: 'vacio' }, h('b', {}, 'Sin listas'), h('p', {}, 'El servidor se ha arrancado con ', h('code', {}, 'GRAVITY_LISTAS=off'), '.')),
+    h('section', { class: 'caja separada' }, h('h2', {}, 'Tus dominios'), h('p', { class: 'suave' }, 'Lo que decidas aquí manda sobre las listas. «Avisar siempre» también revisa los últimos 7 días.'), form, error),
+    d.dominios.length > 0 && h('div', { class: 'tabla' }, h('table', {}, h('thead', {}, h('tr', {}, ['Dominio', 'Qué hace', 'Añadido', ''].map(x => h('th', { scope: 'col' }, x)))),
+      h('tbody', {}, d.dominios.map(x => h('tr', {}, h('td', { class: 'mono' }, x.domain), h('td', {}, x.kind === 'permitido' ? estado('', 'bien', 'No avisa nunca') : estado('critica', 'rombo', 'Avisa siempre')), h('td', {}, fecha(x.created_at), ` por ${x.user}`), h('td', {}, quita(x.domain)))))))];
+}
+
 /* ---------- rutas ---------- */
 
-const PANTALLAS = { resumen: ['Resumen', verResumen], alertas: ['Alertas', verAlertas], eventos: ['Eventos', verEventos], sensores: ['Sensores', verSensores], cuenta: ['Cambiar contraseña', verCuenta] };
+const PANTALLAS = { resumen: ['Resumen', verResumen], alertas: ['Alertas', verAlertas], eventos: ['Eventos', verEventos], sensores: ['Sensores', verSensores], listas: ['Listas', verListas], cuenta: ['Cambiar contraseña', verCuenta] };
 let turno = 0, anterior = '';
 
 async function pinta() {
