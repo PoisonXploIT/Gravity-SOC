@@ -3,7 +3,7 @@ module gravity-soc-server
 go 1.24.0
 
 require (
-	github.com/go-pdf/fpdf v0.6.0
+	github.com/go-pdf/fpdf v0.9.0
 	modernc.org/sqlite v1.46.1
 )
 
