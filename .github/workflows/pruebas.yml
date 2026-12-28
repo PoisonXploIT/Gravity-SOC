@@ -1,0 +1,87 @@
+name: Pruebas
+
+on:
+  push:
+    branches: [main, mejora-3.0]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pruebas-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pruebas:
+    name: ${{ matrix.modulo }} en ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, ubuntu-24.04-arm]
+        modulo: [gravity-soc-server, gravity-soc-agent]
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ matrix.modulo }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: ${{ matrix.modulo }}/go.sum
+      - name: Formato
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - run: go mod verify
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+      - name: Pruebas con detector de carreras
+        if: matrix.os == 'ubuntu-latest'
+        run: go test -race -count=1 ./...
+
+  compilar:
+    name: Compilar para todas las plataformas
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: "**/go.sum"
+      - name: Compilar
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          for m in server agent; do
+            for t in windows/amd64 linux/amd64 linux/arm64 linux/arm; do
+              echo "== $m $t"
+              (cd "gravity-soc-$m" && GOOS=${t%/*} GOARCH=${t#*/} go build -o /dev/null .)
+            done
+          done
+
+  vulnerabilidades:
+    name: Vulnerabilidades conocidas (${{ matrix.modulo }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        modulo: [gravity-soc-server, gravity-soc-agent]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - run: govulncheck ./...
+        working-directory: ${{ matrix.modulo }}
