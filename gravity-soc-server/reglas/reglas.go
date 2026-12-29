@@ -119,8 +119,10 @@ var AlCrear = []Regla{
 		}},
 	{"servicio-abre-consola", "Un servidor web o una base de datos abre una consola", "Suele significar que alguien ha encontrado un fallo en ese servicio y ya ejecuta órdenes en el equipo.", 90, "T1190", "Cómo entra",
 		func(d *dato) string {
-			return si(servicios[d.nombrePadre] && (consolas[d.nombre] || d.nombre == "whoami.exe"), d.nombrePadre+" → "+d.nombre)
+			return si(servicios[d.nombrePadre] && (consolas[d.nombre] || d.nombre == "whoami.exe") && d.llama() == "", d.nombrePadre+" → "+d.nombre)
 		}},
+	{"servicio-llama-programa", "Un servicio llama a un programa instalado", "Pasa por una consola solo para abrir un programa de «Archivos de programa», y nada más. Es normal en bases de datos que cifran o copian con ayuda de otro programa.", 15, "T1059.003", "Cómo entra",
+		func(d *dato) string { return si(servicios[d.nombrePadre], d.llama()) }},
 	{"script-descargado", "Se ejecuta un script descargado", "Un script abierto desde Descargas, Temp o dentro de un .zip. Es lo que pasa al abrir un adjunto malicioso.", 65, "T1059.005", "Cómo entra",
 		func(d *dato) string {
 			if d.nombre != "wscript.exe" && d.nombre != "cscript.exe" && d.nombre != "mshta.exe" {
@@ -329,6 +331,29 @@ func (d *dato) hace(re *regexp.Regexp) string {
 		}
 	}
 	return ""
+}
+
+// interpretes ejecutan lo que se les diga, asi que llamarlos no es rutina
+var interpretes = conjunto("python.exe python3.exe pythonw.exe node.exe perl.exe ruby.exe php.exe java.exe javaw.exe deno.exe bun.exe sh.exe zsh.exe psql.exe ssh.exe nc.exe ncat.exe wget.exe curl.exe")
+
+// llama devuelve el programa al que se limita a llamar una consola: uno solo,
+// instalado en Archivos de programa, sin nada encadenado ni redirigido
+func (d *dato) llama() string {
+	if d.nombre != "cmd.exe" || d.oculta || trucos(d.cruda) > 0 || strings.ContainsAny(d.orden, "&|<>;%!\n") {
+		return ""
+	}
+	_, resto, ok := strings.Cut(d.orden, " /c ")
+	resto = strings.TrimSpace(resto)
+	if strings.HasPrefix(resto, `""`) { // cmd /c ""ruta con espacios" argumentos"
+		resto = resto[1:]
+	}
+	p := primera(resto)
+	n := base(p)
+	if !ok || !strings.HasPrefix(p, `c:\program files\`) && !strings.HasPrefix(p, `c:\program files (x86)\`) || strings.Contains(p, "..") ||
+		!strings.HasSuffix(n, ".exe") || consolas[n] || prestadas[n] || interpretes[n] {
+		return ""
+	}
+	return n
 }
 
 var reEnvoltorio = regexp.MustCompile(`^(?:"[^"]*"|\S+)\s+(?:\S+\s+)*?(?:/[ck]|-l?c|-command|-c)\s+`)

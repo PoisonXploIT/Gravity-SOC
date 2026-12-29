@@ -331,7 +331,7 @@ async function verEventos(_, p) {
   h('div', { class: 'filtros' }, campo('Buscar', h('input', { type: 'search', value: f.q || '', placeholder: 'dominio, programa, IP, hash', onchange: e => filtrar({ q: e.target.value.trim() }) })),
     elige('sensor', 'Sensor', sensores), elige('tipo', 'Tipo', d.tipos.map(x => [x, tipo(x)])), elige('gravedad', 'Gravedad', [['critical', 'Crítica'], ['high', 'Alta'], ['medium', 'Media'], ['info', 'Informativa']]), dia('desde', 'Desde'), dia('hasta', 'Hasta')),
   d.eventos.length ? [h('div', { class: 'tabla' }, h('table', {}, h('thead', {}, h('tr', {}, ['Hora', 'Tipo', 'Detalle', 'Programa', 'Sensor', 'Gravedad'].map(x => h('th', { scope: 'col' }, x)))), cuerpo)), h('div', { class: 'acciones' }, mas)]
-    : h('div', { class: 'vacio' }, h('b', {}, hayFiltro ? 'Ningún evento con ese filtro' : 'Todavía no ha llegado ningún evento'), h('p', {}, hayFiltro ? h('a', { href: '#/eventos' }, 'Quitar los filtros') : ['Da de alta un sensor en ', h('a', { href: '#/sensores' }, 'Sensores'), '.']))];
+    : h('div', { class: 'vacio' }, h('b', {}, hayFiltro ? 'Ningún evento con ese filtro' : 'Todavía no ha llegado ningún evento'), h('p', {}, hayFiltro ? [f.q && Object.keys(f).length > 1 && [h('a', { href: '#/eventos?' + new URLSearchParams({ q: f.q }) }, `Buscar «${f.q}» en todos los eventos`), ' o '], h('a', { href: '#/eventos' }, f.q && Object.keys(f).length > 1 ? 'quitar los filtros' : 'Quitar los filtros')] : ['Da de alta un sensor en ', h('a', { href: '#/sensores' }, 'Sensores'), '.']))];
 }
 
 function filaEvento(e) {

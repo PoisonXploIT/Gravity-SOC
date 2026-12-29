@@ -50,6 +50,8 @@ Centro de Operaciones de Seguridad (SOC) distribuido, ligero y asimetrico.
 | Envio | Cola en disco + HTTP POST con backoff exponencial (1s a 30s), API key header |
 | Requiere | Sysmon instalado y poder leer su registro: administrador o, mejor, un usuario del grupo «Lectores del registro de eventos» |
 
+El agente tapa las claves que reconoce en las lineas de comandos (`--password x`, `token=x`, `Bearer x`, `https://usuario:clave@...`) antes de guardarlas o enviarlas. No puede reconocerlas todas, y no mira dentro de las ordenes codificadas: trata la base de datos de Gravity como un dato delicado.
+
 ### Agent L1 - Linux/Raspberry Pi (Network Sensor)
 
 | Rol | Descripcion |
@@ -112,7 +114,7 @@ Phishing.Database no se incluye porque marca `bit.ly`, `sites.google.com` o `ama
 
 ### 3. Comportamiento de los programas
 
-Con el agente de Windows, el servidor busca 67 senales en lo que hacen los programas: un documento que abre una consola, una orden de PowerShell escondida, un programa que se hace pasar por otro de Windows, robo de contrasenas, borrado de copias de seguridad, ficheros que se cifran en masa, alguien que intenta parar Sysmon o Gravity... La lista completa, con su tecnica de [MITRE ATT&CK](https://attack.mitre.org), esta en la pantalla Deteccion y en `gravity-server reglas`.
+Con el agente de Windows, el servidor busca 68 senales en lo que hacen los programas: un documento que abre una consola, una orden de PowerShell escondida, un programa que se hace pasar por otro de Windows, robo de contrasenas, borrado de copias de seguridad, ficheros que se cifran en masa, alguien que intenta parar Sysmon o Gravity... La lista completa, con su tecnica de [MITRE ATT&CK](https://attack.mitre.org), esta en la pantalla Deteccion y en `gravity-server reglas`.
 
 - **Suma indicios.** Cada senal pesa unos puntos y se juntan las de una misma cadena de programas durante 30 minutos. Desde 60 puntos hay alerta media; desde 100, alta; desde 150, critica. Las medias se ven en la interfaz, pero no se mandan al webhook.
 - **Descifra** las ordenes de PowerShell en base64, tambien si una lleva otra dentro, y ensena lo que hacen.

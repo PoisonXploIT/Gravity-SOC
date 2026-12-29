@@ -281,11 +281,11 @@ func convertir(se SysmonEvent, hostname string) models.Event {
 	switch id {
 	case 1: // Process Creation
 		e.EventType = "process_creation"
-		e.Process.CommandLine = d["CommandLine"]
+		e.Process.CommandLine = tapaClaves(d["CommandLine"])
 		e.Process.HashSHA256 = d["Hashes"]
 		e.Process.ParentImage = d["ParentImage"]
 		e.Process.ParentGuid = d["ParentProcessGuid"]
-		e.Process.ParentCommand = d["ParentCommandLine"]
+		e.Process.ParentCommand = tapaClaves(d["ParentCommandLine"])
 		if d["OriginalFileName"] != "-" {
 			e.Process.Original = d["OriginalFileName"]
 		}
