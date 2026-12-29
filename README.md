@@ -48,7 +48,7 @@ Centro de Operaciones de Seguridad (SOC) distribuido, ligero y asimetrico.
 | Normalizacion | UTF-16 a UTF-8 (conserva acentos), dominios en lowercase |
 | Checkpoint | `gravity-datos/sysmon.checkpoint`; solo avanza cuando los eventos estan en disco. Lee por lotes, sin saltos en rafagas, y detecta si vacian el registro |
 | Envio | Cola en disco + HTTP POST con backoff exponencial (1s a 30s), API key header |
-| Requiere | Sysmon instalado + permisos de administrador |
+| Requiere | Sysmon instalado y poder leer su registro: administrador o, mejor, un usuario del grupo «Lectores del registro de eventos» |
 
 ### Agent L1 - Linux/Raspberry Pi (Network Sensor)
 

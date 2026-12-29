@@ -20,28 +20,16 @@ import (
 	"gravity-soc-agent/tailer"
 )
 
-func checkAdminPrivileges() {
-	if runtime.GOOS == "windows" {
-		// Comprobar privilegios de administrador en Windows
-		// En Windows, los administradores suelen tener acceso a SID "S-1-5-32-544"
-		// La forma rápida pero fiable sin CGO es intentar leer una clave de registro o abrir servicio
-		// o bien usar os/user:
-		f, err := os.Open("\\\\.\\PHYSICALDRIVE0")
-		if err != nil {
-			log.Fatalf("[CRITICAL] El Agente de Gravity SOC en Windows requiere privilegios de ADMINISTRADOR. Por favor, ejecute como Administrador.")
-		}
-		f.Close()
-	}
-}
-
 func main() {
 	log.Println("Iniciando Gravity SOC Agent...")
-
-	checkAdminPrivileges()
 
 	// Contexto cancelable para apagado seguro
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+
+	if err := collector.Check(ctx); err != nil {
+		log.Fatalf("[CRITICAL] %v", err)
+	}
 
 	// Interceptar señales de sistema (Ctrl+C, SIGTERM)
 	sigs := make(chan os.Signal, 1)

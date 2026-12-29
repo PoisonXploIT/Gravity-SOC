@@ -56,10 +56,15 @@ type colector struct {
 	hay     bool // hay un punto de partida
 	vacias  int
 	errores int
+
+	pid      int       // el de este proceso, para no contarse a si mismo
+	enviados int       // eventos guardados en la cola desde que arranco
+	propios  int       // eventos causados por el propio agente, que no se envian
+	contado  time.Time // ultima vez que se escribieron los totales
 }
 
 func newColector(dir, hostname string, leer lectura, emitir func([]models.Event) error) *colector {
-	c := &colector{dir: dir, hostname: hostname, leer: leer, emitir: emitir}
+	c := &colector{dir: dir, hostname: hostname, leer: leer, emitir: emitir, pid: os.Getpid(), contado: time.Now()}
 	if b, err := os.ReadFile(filepath.Join(dir, checkpointV2)); err == nil {
 		c.ultimo, err = strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
 		c.hay = err == nil
@@ -75,7 +80,11 @@ func newColector(dir, hostname string, leer lectura, emitir func([]models.Event)
 func (c *colector) run(ctx context.Context) {
 	t := time.NewTicker(cadaLectura)
 	defer t.Stop()
+	defer c.totales()
 	for {
+		if time.Since(c.contado) >= 10*time.Minute {
+			c.totales()
+		}
 		if err := c.paso(ctx); err != nil && ctx.Err() == nil {
 			if c.errores++; c.errores == 1 || c.errores%100 == 0 {
 				log.Printf("[SYSMON] ERROR leyendo o guardando eventos (%d seguidos): %v", c.errores, err)
@@ -89,6 +98,38 @@ func (c *colector) run(ctx context.Context) {
 		case <-t.C:
 		}
 	}
+}
+
+func (c *colector) totales() {
+	c.contado = time.Now()
+	log.Printf("[SYSMON] Totales desde el arranque: %d eventos guardados para enviar, %d propios descartados, ultimo registro %d", c.enviados, c.propios, c.ultimo)
+}
+
+// esPropio reconoce los eventos que causa el agente al trabajar: lanzar
+// wevtutil, escribir su cola y conectar con el servidor. Sin esto se
+// vigilaria a si mismo sin parar. Se mira el numero de proceso y no el
+// nombre, que cualquiera puede imitar.
+func (c *colector) esPropio(se SysmonEvent) bool {
+	pid := strconv.Itoa(c.pid)
+	for _, d := range se.EventData.Data {
+		switch {
+		case d.Value != pid:
+		case d.Name == "ProcessId":
+			return true
+		case d.Name == "ParentProcessId":
+			return strings.EqualFold(dato(se, "Image"), filepath.Join(os.Getenv("SystemRoot"), "System32", "wevtutil.exe"))
+		}
+	}
+	return false
+}
+
+func dato(se SysmonEvent, nombre string) string {
+	for _, d := range se.EventData.Data {
+		if d.Name == nombre {
+			return d.Value
+		}
+	}
+	return ""
 }
 
 // paso lee todo lo pendiente, por lotes y del mas antiguo al mas nuevo
@@ -150,16 +191,26 @@ func (c *colector) entregar(leidos []SysmonEvent) error {
 	if len(leidos) == 0 {
 		return nil
 	}
-	eventos := make([]models.Event, len(leidos))
+	eventos := make([]models.Event, 0, len(leidos))
 	ultimo := c.ultimo
-	for i, se := range leidos {
-		eventos[i] = convertir(se, c.hostname)
+	for _, se := range leidos {
+		if !c.esPropio(se) {
+			eventos = append(eventos, convertir(se, c.hostname))
+		}
 		ultimo = max(ultimo, se.System.EventRecordID)
+	}
+	if len(eventos) == 0 {
+		// Solo ruido propio: escribir el punto de lectura causaria otro evento
+		c.propios += len(leidos)
+		c.ultimo = ultimo
+		return nil
 	}
 	if err := c.emitir(eventos); err != nil {
 		return err
 	}
 	c.ultimo = ultimo
+	c.enviados += len(eventos)
+	c.propios += len(leidos) - len(eventos)
 	ruta := filepath.Join(c.dir, checkpointV2)
 	if err := os.WriteFile(ruta+".tmp", []byte(strconv.FormatUint(ultimo, 10)+"\n"), 0o600); err != nil {
 		return err

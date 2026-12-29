@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -194,5 +195,34 @@ func TestCheckpointDeLaVersionAnterior(t *testing.T) {
 	paso(t, newColector(dir, "PC", (&registroFalso{1, 100}).leer, d.emitir))
 	if d.n != 5 {
 		t.Errorf("%d eventos, se esperaban 5", d.n)
+	}
+}
+
+func TestNoSeVigilaASiMismo(t *testing.T) {
+	t.Setenv("SystemRoot", `C:/Windows`)
+	yo, wev := fmt.Sprint(os.Getpid()), filepath.Join("C:/Windows", "System32", "wevtutil.exe")
+	ruido := eventoXML(1, 1, "ProcessId", "9", "Image", strings.ToUpper(wev), "ParentProcessId", yo) + eventoXML(2, 11, "ProcessId", yo, "Image", "agente.exe") +
+		eventoXML(3, 3, "ProcessId", yo)
+	ajeno := eventoXML(4, 1, "ProcessId", "9", "Image", `C:\malo\wevtutil.exe`, "ParentProcessId", yo) + // no es el de Windows
+		eventoXML(5, 1, "ProcessId", "9", "Image", wev, "ParentProcessId", yo+"1") + // lo lanza otro
+		eventoXML(6, 8, "SourceProcessId", "9", "TargetProcessId", yo, "TargetImage", "agente.exe") // alguien ataca al agente
+	var texto string
+	d, dir := &destino{}, t.TempDir()
+	c := newColector(dir, "PC", func(context.Context, uint64, int, bool) ([]byte, error) {
+		x := texto
+		texto = ""
+		return []byte(x), nil
+	}, d.emitir)
+	c.hay = true
+
+	texto = ruido
+	paso(t, c)
+	if _, err := os.Stat(filepath.Join(dir, checkpointV2)); d.n != 0 || c.ultimo != 3 || err == nil {
+		t.Errorf("con solo ruido propio: %d eventos, ultimo %d, y escribe el punto de lectura: %v", d.n, c.ultimo, err == nil)
+	}
+	texto = ruido + ajeno
+	paso(t, c)
+	if d.n != 3 || c.enviados != 3 || c.propios != 6 || c.ultimo != 6 {
+		t.Errorf("%d eventos, enviados %d, propios %d, ultimo %d", d.n, c.enviados, c.propios, c.ultimo)
 	}
 }

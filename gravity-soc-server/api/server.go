@@ -127,10 +127,6 @@ func handleEvent(w http.ResponseWriter, r *http.Request) {
 	// 2. Pasar el evento por el motor de correlacion
 	correlator.ProcessEvent(event)
 
-	if event.EventType != "agent_heartbeat" {
-		log.Printf("[API] Evento procesado: agent=%q type=%q domain=%q", event.AgentID, event.EventType, event.Destination.Domain)
-	}
-
 	w.WriteHeader(http.StatusAccepted) // HTTP 202
 }
 
