@@ -16,7 +16,7 @@ Centro de Operaciones de Seguridad (SOC) distribuido, ligero y asimetrico.
                           - SQLite WAL (events + correlations)
                           - Motor de correlacion en memoria
                           - Watchdog de sensores
-                          - Retencion nocturna automatica
+                          - Plazos de conservacion y tope de tamano
                           - API REST + Reportes PDF
                           - Deployable en Docker
                           |
@@ -69,8 +69,8 @@ Centro de Operaciones de Seguridad (SOC) distribuido, ligero y asimetrico.
 | Correlacion | Empareja `dns_alert` (borde) con `network_dns` (endpoint) por dominio en ventana temporal |
 | Alertas consolidadas | Agrupa las repetidas (1 h por defecto) en la tabla `correlations` + webhook opcional con reintentos |
 | Watchdog | Sensores `online`, `silent` (>60 s) o `down` (>5 min); no se olvidan al reiniciar |
-| Retencion | Purga automatica de eventos >N dias (default 30) |
-| Reportes | PDF diario, descargable en `/api/v1/reports/daily.pdf` |
+| Conservacion | Modo personal (ligero, con tope de 200 MB) o empresa (guarda el maximo). Ver [Cuanto se guarda](#cuanto-se-guarda) |
+| Reportes | Un PDF por dia, en la pantalla Informes; el de hoy, tambien en `/api/v1/reports/daily.pdf` |
 | API REST | Stats, correlaciones, eventos recientes para sec-dashboard |
 
 ## Correlacion de eventos
@@ -175,7 +175,7 @@ Copia `.env.example` a `.env` y ajusta:
 ```bash
 # Servidor
 GRAVITY_PORT=:8443
-GRAVITY_RETENTION_DAYS=30
+GRAVITY_MODE=personal
 GRAVITY_WEBHOOK_URL=https://hooks.slack.com/services/XXX
 
 # Agente
@@ -227,11 +227,29 @@ Despues, abre `https://ip-del-servidor:8443`. Con el certificado que crea Gravit
 - **Alertas**: que equipo, que programa y que ocurrio alrededor. Se marcan en curso, cerradas o falso positivo, con notas. Si una amenaza cerrada vuelve, abre otra alerta.
 - **Eventos**: busqueda por sensor, tipo, gravedad, fecha o texto, y exportacion a CSV.
 - **Listas**: estado de cada lista de dominios maliciosos y tus dominios permitidos o vigilados.
+- **Informes**: un PDF por dia, y cuanto ocupa y cuanto dura lo guardado.
 - **Sensores**: alta de equipos con los datos listos para copiar, y anulacion de claves.
 
 ![Detalle de una alerta](docs/img/alerta.png)
 
 Las capturas llevan datos inventados. Letra: Atkinson Hyperlegible (SIL OFL 1.1), que distingue bien `l`, `1`, `I`, `O` y `0` en los dominios.
+
+## Cuanto se guarda
+
+| | `GRAVITY_MODE=personal` (por defecto) | `GRAVITY_MODE=empresa` |
+|---|---|---|
+| Detalle de cada evento | 24 horas | 1 ano |
+| Consultas DNS, conexiones y eventos graves | 7 dias | 1 ano |
+| Alertas, sus pruebas e informes diarios | 90 dias | 3 anos |
+| Eventos identicos | Una linea cada 10 minutos, con cuantas veces y hasta cuando | Cada uno por separado |
+| Tope de la base de datos | 200 MB | Sin tope: vigila el disco |
+
+- **Con tope**, al acercarse se borra primero el detalle mas antiguo. Las alertas y los eventos que las explican no se borran por espacio. La interfaz avisa si se ha recortado.
+- **El informe de un dia** se puede descargar aunque su detalle ya no este: usa recuentos que se guardan aparte.
+- **El espacio vuelve al disco** al borrar.
+- `GRAVITY_RETENTION_DAYS`, `GRAVITY_ALERT_DAYS` y `GRAVITY_DB_MAX_MB` cambian los valores del modo. Con un valor que no se entiende, el servidor no arranca: es mejor que borrar de mas.
+
+**Al pasar de una version anterior**, que guardaba 30 dias, el modo personal borra en el primer arranque el detalle de mas de 24 horas. Para conservarlo, arranca con `GRAVITY_RETENTION_DAYS=30` y un tope suficiente, o en modo empresa. La primera limpieza necesita por un momento tanto sitio libre como ocupe la base de datos.
 
 ## Claves
 
@@ -322,7 +340,10 @@ Tras un corte de luz puede repetirse el ultimo segundo de envios. La correlacion
 | `GRAVITY_API_KEY` | (vacio) | Clave maestra, solo para la transicion desde la 2.0 |
 | `GRAVITY_CORRELATION_WINDOW` | `10s` | Ventana de correlacion |
 | `GRAVITY_DEDUP_WINDOW` | `1h` | Tiempo en el que una amenaza repetida suma a la que ya existe |
-| `GRAVITY_RETENTION_DAYS` | `30` | Dias de retencion de eventos y amenazas |
+| `GRAVITY_MODE` | `personal` | `personal` o `empresa`. Decide cuanto se guarda |
+| `GRAVITY_RETENTION_DAYS` | segun el modo | Dias que se guarda el detalle de los eventos |
+| `GRAVITY_ALERT_DAYS` | segun el modo | Dias que se guardan alertas, pruebas e informes |
+| `GRAVITY_DB_MAX_MB` | segun el modo | Tope de la base de datos en MB. `0`, sin tope |
 | `GRAVITY_WEBHOOK_URL` | (vacio) | Webhook para alertas |
 | `GRAVITY_LISTAS` | (vacio) | `off` quita las listas de serie |
 | `GRAVITY_LISTAS_EXTRA` | (vacio) | Listas de mas: `nombre=https://...;otra=https://...` |

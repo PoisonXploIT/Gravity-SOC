@@ -151,14 +151,19 @@ func handleDailyReport(w http.ResponseWriter, r *http.Request) {
 
 // handleDailyReportPDF genera el informe de hoy y lo devuelve como descarga
 func handleDailyReportPDF(w http.ResponseWriter, r *http.Request) {
-	pdf, err := reports.BuildDailyReport()
+	hoy := time.Now()
+	pdf, err := reports.Build(hoy)
 	if err != nil {
 		log.Printf("[REPORTS] Error generando el informe: %v", err)
 		responde(w, http.StatusInternalServerError, `{"error":"report failed"}`)
 		return
 	}
+	enviaPDF(w, hoy, pdf)
+}
+
+func enviaPDF(w http.ResponseWriter, dia time.Time, pdf []byte) {
 	w.Header().Set("Content-Type", "application/pdf")
-	w.Header().Set("Content-Disposition", `attachment; filename="gravity-informe-`+time.Now().Format("2006-01-02")+`.pdf"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="gravity-informe-`+dia.Format("2006-01-02")+`.pdf"`)
 	w.Header().Set("Content-Length", strconv.Itoa(len(pdf)))
 	w.Write(pdf)
 }

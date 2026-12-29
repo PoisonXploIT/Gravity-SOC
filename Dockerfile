@@ -20,7 +20,7 @@ RUN mkdir -p /app/reports /app/data
 # Variables de entorno con defaults
 ENV GRAVITY_PORT=:8443
 ENV GRAVITY_DB_PATH=/app/data/gravity-soc.db
-ENV GRAVITY_RETENTION_DAYS=30
+ENV GRAVITY_MODE=personal
 
 EXPOSE 8443
 

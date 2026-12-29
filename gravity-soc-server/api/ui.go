@@ -12,6 +12,7 @@ import (
 	"gravity-soc-server/correlator"
 	"gravity-soc-server/db"
 	"gravity-soc-server/listas"
+	"gravity-soc-server/reports"
 )
 
 func (s *servidor) rutasUI(mux *http.ServeMux) {
@@ -27,6 +28,8 @@ func (s *servidor) rutasUI(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/ui/alertas/{id}", conSesion(cambiaAlerta))
 	mux.HandleFunc("GET /api/v1/ui/eventos", conSesion(eventos))
 	mux.HandleFunc("GET /api/v1/ui/eventos.csv", conSesion(eventosCSV))
+	mux.HandleFunc("GET /api/v1/ui/informes", conSesion(informes))
+	mux.HandleFunc("GET /api/v1/ui/informes/{dia}", conSesion(informe))
 	mux.HandleFunc("GET /api/v1/ui/sensores", conSesion(s.sensores))
 	mux.HandleFunc("POST /api/v1/ui/claves", conSesion(s.creaClave))
 	mux.HandleFunc("DELETE /api/v1/ui/claves/{nombre}", conSesion(anulaClave))
@@ -42,11 +45,45 @@ func (s *servidor) resumen(w http.ResponseWriter, _ *http.Request, _ string) {
 		falla(w, err)
 		return
 	}
+	al, err := db.GetAlmacen()
+	if err != nil {
+		falla(w, err)
+		return
+	}
 	enviaJSON(w, struct {
 		db.Overview
-		Agents []correlator.AgentInfo `json:"agents"`
-		Listas []listas.Estado        `json:"listas"`
-	}{o, correlator.GetAgentStatus(), s.estadoListas()})
+		Agents  []correlator.AgentInfo `json:"agents"`
+		Listas  []listas.Estado        `json:"listas"`
+		Espacio db.Almacen             `json:"almacen"`
+	}{o, correlator.GetAgentStatus(), s.estadoListas(), al})
+}
+
+func informes(w http.ResponseWriter, _ *http.Request, _ string) {
+	dias, err := db.ListReportDays()
+	if err != nil {
+		falla(w, err)
+		return
+	}
+	al, err := db.GetAlmacen()
+	if err != nil {
+		falla(w, err)
+		return
+	}
+	enviaJSON(w, map[string]any{"dias": dias, "almacen": al})
+}
+
+func informe(w http.ResponseWriter, r *http.Request, _ string) {
+	dia, err := time.ParseInLocation("2006-01-02", r.PathValue("dia"), time.Local)
+	if err != nil {
+		mensaje(w, http.StatusBadRequest, "La fecha no es válida.")
+		return
+	}
+	pdf, err := reports.Build(dia)
+	if err != nil {
+		falla(w, err)
+		return
+	}
+	enviaPDF(w, dia, pdf)
 }
 
 func entero(r *http.Request, nombre string, defecto, max int) int {
@@ -178,11 +215,11 @@ func eventosCSV(w http.ResponseWriter, r *http.Request, _ string) {
 	w.Header().Set("Content-Disposition", `attachment; filename="gravity-eventos-`+time.Now().Format("2006-01-02")+`.csv"`)
 	c := csv.NewWriter(w)
 	c.Write([]string{"id", "fecha_utc", "sensor", "sistema", "tipo", "gravedad", "equipo", "usuario", "ip_origen", "ip_destino",
-		"puerto", "dominio", "proceso", "pid", "linea_de_comandos", "hash", "proceso_padre", "detalle"})
+		"puerto", "dominio", "proceso", "pid", "linea_de_comandos", "hash", "proceso_padre", "detalle", "veces", "ultima_vez_utc"})
 	for _, e := range l {
 		fila := []string{strconv.Itoa(e.ID), e.Timestamp, e.AgentID, e.OSType, e.EventType, e.Severity, e.SourceHost, e.SourceUser, e.SourceIP,
 			e.DestinationIP, strconv.Itoa(e.DestinationPort), e.Domain, e.ProcessName, strconv.Itoa(e.ProcessID), e.CommandLine, e.HashSHA256,
-			e.ParentImage, e.RawMessage}
+			e.ParentImage, e.RawMessage, strconv.Itoa(e.Hits), e.LastSeen}
 		for i := range fila {
 			fila[i] = celda(fila[i])
 		}

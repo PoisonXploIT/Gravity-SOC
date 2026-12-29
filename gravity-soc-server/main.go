@@ -28,7 +28,13 @@ func main() {
 	log.Println("GRAVITY SOC SERVER (Cerebro L2)")
 	log.Println("===============================================")
 
-	// 1. Inicializar base de datos (WAL)
+	// 1. Cuanto se guarda, y base de datos (WAL)
+	politica, err := db.LeerPolitica(os.Getenv)
+	if err != nil {
+		log.Fatalf("[CONFIG] %v", err)
+	}
+	db.Usar(politica)
+	log.Printf("[CONFIG] Conservacion, %v", politica)
 	db.InitDB(rutaDB())
 
 	// Sensores conocidos antes del reinicio
@@ -64,7 +70,7 @@ func main() {
 	// 3. Watchdog de sensores (heartbeat)
 	go correlator.StartWatchdog()
 
-	// 4. Retencion nocturna de eventos
+	// 4. Plazos de conservacion y tope de tamano
 	go correlator.StartRetentionJob()
 
 	// 5. Puerto configurable (default :8443)

@@ -4,7 +4,6 @@ import (
 	"log"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -448,29 +447,22 @@ func StartWatchdog() {
 	}
 }
 
-// StartRetentionJob purga cada hora los eventos antiguos
+// StartRetentionJob borra cada hora lo que ha cumplido su plazo y vigila cada
+// minuto que la base de datos no pase de su tope
 func StartRetentionJob() {
-	dias := 30
-	if d := os.Getenv("GRAVITY_RETENTION_DAYS"); d != "" {
-		if n, err := strconv.Atoi(d); err == nil && n > 0 {
-			dias = n
-		} else {
-			log.Printf("[CONFIG] GRAVITY_RETENTION_DAYS=%q no es valida, se usa %d", d, dias)
+	for minuto := 0; ; minuto++ {
+		if minuto%60 == 0 {
+			if n, err := db.Purgar(); err != nil {
+				log.Printf("[RETENTION] Error en purga: %v", err)
+			} else if n > 0 {
+				log.Printf("[RETENTION] %d lineas de eventos purgadas por antiguedad", n)
+			}
 		}
-	}
-	runRetention(dias)
-	for range time.Tick(time.Hour) {
-		runRetention(dias)
-	}
-}
-
-func runRetention(days int) {
-	deleted, err := db.PurgeOldEvents(days)
-	if err != nil {
-		log.Printf("[RETENTION] Error en purga: %v", err)
-		return
-	}
-	if deleted > 0 {
-		log.Printf("[RETENTION] %d registros purgados (> %d dias)", deleted, days)
+		if n, err := db.Recortar(); err != nil {
+			log.Printf("[ESPACIO] No se puede recortar la base de datos: %v", err)
+		} else if n > 0 {
+			log.Printf("[ESPACIO] Cerca del tope de %d MB: borradas las %d lineas mas antiguas de detalle", db.PoliticaActual().TopeMB, n)
+		}
+		time.Sleep(time.Minute)
 	}
 }

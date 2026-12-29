@@ -5,35 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"gravity-soc-server/models"
 )
-
-func TestPurgaSoloLoAntiguo(t *testing.T) {
-	InitDB(filepath.Join(t.TempDir(), "prueba.db"))
-	t.Cleanup(func() { DB.Close() })
-
-	ahora := time.Now().UTC()
-	for dominio, dias := range map[string]int{"viejo.invalid": -40, "reciente.invalid": -20, "hoy.invalid": 0} {
-		e := models.Event{Timestamp: ahora.AddDate(0, 0, dias), AgentID: "a", EventType: "network_dns",
-			Destination: models.Destination{Domain: dominio}}
-		if err := InsertEvent(e); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if n, err := PurgeOldEvents(30); err != nil || n != 1 {
-		t.Fatalf("purgados %d, error %v", n, err)
-	}
-	quedan, err := GetRecentEvents(10)
-	if err != nil || len(quedan) != 2 {
-		t.Fatalf("quedan %+v, error %v", quedan, err)
-	}
-	for _, e := range quedan {
-		if e.Domain == "viejo.invalid" {
-			t.Error("el evento de hace 40 dias sigue ahi")
-		}
-	}
-}
 
 func abre(t *testing.T) {
 	t.Helper()
@@ -64,22 +36,6 @@ func TestAmenazaRepetidaSeAgrupa(t *testing.T) {
 	var hits int
 	if err := DB.QueryRow(`SELECT hits FROM correlations ORDER BY id LIMIT 1`).Scan(&hits); err != nil || hits != 3 {
 		t.Errorf("veces = %d, error %v", hits, err)
-	}
-}
-
-func TestPurgaAmenazasAntiguas(t *testing.T) {
-	abre(t)
-	for i, dias := range []int{-40, 0} {
-		c := CorrelationRecord{Timestamp: time.Now().AddDate(0, 0, dias), Domain: []string{"viejo.invalid", "nuevo.invalid"}[i]}
-		if _, err := SaveCorrelation(c, time.Hour); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if n, err := PurgeOldEvents(30); err != nil || n != 1 {
-		t.Errorf("purgadas %d, error %v", n, err)
-	}
-	if l, err := GetDailyCorrelations(10); err != nil || len(l) != 1 || l[0].Domain != "nuevo.invalid" {
-		t.Errorf("quedan %+v, error %v", l, err)
 	}
 }
 

@@ -379,3 +379,26 @@ func TestDominiosPropiosYRepaso(t *testing.T) {
 		t.Errorf("al quitarlo no vuelve a avisar: %+v", l)
 	}
 }
+
+func TestInformesDeCadaDia(t *testing.T) {
+	n, _ := dentro(t)
+	ayer := time.Now().AddDate(0, 0, -1)
+	mete(t, n.h, models.Event{Timestamp: ayer, AgentID: "pc", OS: "windows", EventType: "file_creation", Process: models.Process{Name: "a.exe"}})
+
+	var r struct {
+		Dias    []db.DiaInformes
+		Almacen db.Almacen
+	}
+	lee(t, n.quiero(200, "GET", "/api/v1/ui/informes", ""), &r)
+	if len(r.Dias) != 1 || r.Dias[0].Dia != ayer.Format("2006-01-02") || r.Dias[0].Eventos != 1 || r.Almacen.Bytes == 0 || r.Almacen.Modo != "personal" {
+		t.Errorf("informes = %+v", r)
+	}
+	w := n.quiero(200, "GET", "/api/v1/ui/informes/"+r.Dias[0].Dia, "")
+	if !strings.HasPrefix(w.Body.String(), "%PDF-") || !strings.Contains(w.Header().Get("Content-Disposition"), r.Dias[0].Dia) {
+		t.Errorf("no es el PDF de ese dia: %v", w.Header())
+	}
+	n.quiero(400, "GET", "/api/v1/ui/informes/ayer", "")
+	n.galleta = nil
+	n.quiero(401, "GET", "/api/v1/ui/informes", "")
+	n.quiero(401, "GET", "/api/v1/ui/informes/"+r.Dias[0].Dia, "")
+}

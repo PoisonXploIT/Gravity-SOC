@@ -83,8 +83,8 @@ type Sighting struct {
 // Sightings busca quien consulto un dominio desde una fecha
 func Sightings(dominio string, desde time.Time) ([]Sighting, error) {
 	rows, err := DB.Query(`SELECT COALESCE(agent_id, ''), source_host, COALESCE(source_ip, ''), COALESCE(process_name, ''), COALESCE(MAX(process_guid), ''),
-			MIN(substr(timestamp, 1, 20)), MAX(substr(timestamp, 1, 20)), COUNT(*)
-		FROM events WHERE domain = ? AND timestamp >= ? AND event_type IN ('network_dns', 'network_connection')
+			MIN(substr(timestamp, 1, 20)), MAX(MAX(substr(timestamp, 1, 20), last_seen)), SUM(hits)
+		FROM events WHERE domain = ? AND domain <> '' AND timestamp >= ? AND event_type IN ('network_dns', 'network_connection')
 		GROUP BY 1, 2, 3, 4`, dominio, fecha(desde))
 	if err != nil {
 		return nil, err

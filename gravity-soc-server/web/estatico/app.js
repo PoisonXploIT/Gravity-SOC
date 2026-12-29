@@ -141,7 +141,8 @@ async function verResumen() {
   return [
     h('div', { class: 'fila-titulo' }, h('div', { class: 'titular' }, h('h1', {}, frase), h('p', {}, cobertura),
       sinListas ? h('p', { class: 'error' }, 'No hay ninguna lista de dominios maliciosos cargada. ', h('a', { href: '#/listas' }, 'Ver listas'))
-        : viejas.length > 0 && h('p', { class: 'error' }, `Sin actualizar desde hace más de dos días: ${viejas.map(x => x.nombre).join(', ')}. `, h('a', { href: '#/listas' }, 'Ver listas'))),
+        : viejas.length > 0 && h('p', { class: 'error' }, `Sin actualizar desde hace más de dos días: ${viejas.map(x => x.nombre).join(', ')}. `, h('a', { href: '#/listas' }, 'Ver listas')),
+      d.almacen.lleno && h('p', { class: 'error' }, 'La base de datos ha llegado a su tope. ', h('a', { href: '#/informes' }, 'Ver el espacio'))),
       d.agents.length > 0 && h('a', { class: 'boton', href: '/api/v1/reports/daily.pdf', download: true }, 'Descargar informe de hoy (PDF)')),
     d.agents.length > 0 && franja(d),
     h('div', { class: 'dos' },
@@ -247,7 +248,7 @@ function verDetalle({ alerta: a, notas, eventos }) {
   const pasos = [];
   for (const e of eventos) {
     const igual = pasos.at(-1), clave = [e.event_type, e.agent_id, resumenEvento(e)].join('|');
-    if (igual?.clave === clave) { igual.veces++; igual.fin = e.timestamp; } else pasos.push({ e, clave, veces: 1, fin: e.timestamp });
+    if (igual?.clave === clave) { igual.veces += e.hits; igual.fin = e.last_seen || e.timestamp; } else pasos.push({ e, clave, veces: e.hits, fin: e.last_seen || e.timestamp });
   }
   const prog = programa(a.process) || 'un programa desconocido';
   const dato = (n, v, mono) => v && [h('dt', {}, n), h('dd', { class: mono && 'mono' }, v)];
@@ -309,7 +310,7 @@ async function verEventos(_, p) {
   } }, 'Ver eventos anteriores');
   const hayFiltro = Object.keys(f).length > 0;
   const sensores = [...new Set([...r.sensores.map(x => x.agent_id), f.sensor].filter(Boolean))].map(x => [x, x]);
-  return [h('div', { class: 'fila-titulo' }, h('div', {}, h('h1', {}, 'Eventos'), h('p', { class: 'suave' }, 'Todo lo que han enviado los sensores, lo último primero.')),
+  return [h('div', { class: 'fila-titulo' }, h('div', {}, h('h1', {}, 'Eventos'), h('p', { class: 'suave' }, 'Lo que han enviado los sensores, lo último primero. ', h('a', { href: '#/informes' }, 'Cuánto tiempo se guarda'))),
     d.eventos.length > 0 && h('a', { class: 'boton', href: '/api/v1/ui/eventos.csv?' + new URLSearchParams(f), download: true, title: 'Hasta 10.000 eventos con el filtro actual' }, 'Exportar a CSV')),
   h('div', { class: 'filtros' }, campo('Buscar', h('input', { type: 'search', value: f.q || '', placeholder: 'dominio, programa, IP, hash', onchange: e => filtrar({ q: e.target.value.trim() }) })),
     elige('sensor', 'Sensor', sensores), elige('tipo', 'Tipo', d.tipos.map(x => [x, tipo(x)])), elige('gravedad', 'Gravedad', [['critical', 'Crítica'], ['high', 'Alta'], ['medium', 'Media'], ['info', 'Informativa']]), dia('desde', 'Desde'), dia('hasta', 'Hasta')),
@@ -324,9 +325,9 @@ function filaEvento(e) {
     const abierta = fila.nextSibling?.classList?.contains('ficha');
     boton.setAttribute('aria-expanded', !abierta);
     if (abierta) return fila.nextSibling.remove();
-    const datos = Object.fromEntries(Object.entries(e).filter(([, v]) => v !== '' && v !== 0));
+    const datos = Object.fromEntries(Object.entries(e).filter(([k, v]) => v !== '' && v !== 0 && !(k === 'hits' && v === 1)));
     fila.after(h('tr', { class: 'ficha' }, h('td', { colspan: 6 }, h('pre', {}, JSON.stringify(datos, null, 2)), h('div', { class: 'acciones' }, h('button', { type: 'button', onclick: () => copia(JSON.stringify(datos, null, 2), 'Evento') }, 'Copiar evento')))));
-  } }, h('td', {}, fecha(e.timestamp, esHoy(new Date(e.timestamp)) ? fSegundos : fDia)), h('td', {}, boton), h('td', { class: 'ancho mono' }, resumenEvento(e)), h('td', { title: e.process_name }, programa(e.process_name)), h('td', {}, e.agent_id), h('td', {}, gravedad(e.severity)));
+  } }, h('td', {}, fecha(e.timestamp, esHoy(new Date(e.timestamp)) ? fSegundos : fDia)), h('td', {}, boton, e.hits > 1 && h('div', { class: 'suave' }, `${N.format(e.hits)} veces hasta las `, fecha(e.last_seen, fSegundos))), h('td', { class: 'ancho mono' }, resumenEvento(e)), h('td', { title: e.process_name }, programa(e.process_name)), h('td', {}, e.agent_id), h('td', {}, gravedad(e.severity)));
   return fila;
 }
 
@@ -383,9 +384,36 @@ async function verListas() {
       h('tbody', {}, d.dominios.map(x => h('tr', {}, h('td', { class: 'mono' }, x.domain), h('td', {}, x.kind === 'permitido' ? estado('', 'bien', 'No avisa nunca') : estado('critica', 'rombo', 'Avisa siempre')), h('td', {}, fecha(x.created_at), ` por ${x.user}`), h('td', {}, quita(x.domain)))))))];
 }
 
+/* ---------- informes y espacio ---------- */
+
+const dias = n => n % 365 === 0 ? plural(n / 365, 'año', 'años') : n === 1 ? '24 horas' : `${N.format(n)} días`;
+const megas = b => b < 1048576 ? 'menos de 1 MB' : `${N.format(Math.round(b / 1048576))} MB`;
+
+async function verInformes() {
+  const { dias: l, almacen: a } = await api('informes');
+  const hoy = new Date().toLocaleDateString('sv-SE'), fFecha = new Intl.DateTimeFormat('es-ES', { weekday: 'long', day: 'numeric', month: 'long' });
+  const parte = a.tope_mb ? Math.min(1, a.bytes / 1048576 / a.tope_mb) : 0;
+  const fila = (que, cuanto, nota) => h('tr', {}, h('td', {}, que), h('td', {}, cuanto), h('td', { class: 'suave' }, nota));
+  return [h('div', { class: 'titular' }, h('h1', {}, 'Informes'), h('p', { class: 'suave' }, 'Uno por día, en PDF. Se crean al descargarlos y siguen disponibles aunque el detalle de los eventos ya se haya borrado.')),
+    h('div', { class: 'dos' },
+      h('section', {}, h('h2', {}, 'Por día'), l.length ? h('ul', { class: 'informes' }, l.map(x => h('li', {},
+        h('div', {}, h('b', {}, x.dia === hoy ? 'Hoy, hasta ahora' : fFecha.format(new Date(x.dia + 'T12:00'))), h('div', { class: 'suave' }, plural(x.eventos, 'evento', 'eventos'), ', ', x.alertas ? plural(x.alertas, 'alerta', 'alertas') : 'sin alertas')),
+        h('a', { class: 'boton', href: '/api/v1/ui/informes/' + x.dia, download: true, 'aria-label': 'Descargar el informe del ' + x.dia }, 'Descargar PDF')))) : h('p', { class: 'vacio' }, 'El primero aparece en cuanto llega un evento.')),
+      h('section', {}, h('h2', {}, 'Espacio y conservación'),
+        h('p', { class: 'explica' }, h('b', {}, megas(a.bytes)), a.tope_mb ? ` de ${N.format(a.tope_mb)} MB como máximo.` : ' ocupados, sin tope.'),
+        a.tope_mb > 0 && s('svg', { class: 'uso', width: '100%', height: 10, role: 'img', 'aria-label': `Ocupado el ${Math.round(parte * 100)} %` }, s('rect', { class: 't-senal', width: '100%', height: 10, rx: 3 }), s('rect', { class: 't-evento', width: 100 * parte + '%', height: 10, rx: 3 })),
+        a.lleno ? h('p', { class: 'error' }, 'Solo quedan alertas y sus pruebas, que no se borran. Sube el tope con GRAVITY_DB_MAX_MB.')
+          : a.recortado && a.detalle_desde && h('p', { class: 'explica' }, estado('aviso', 'reloj', 'Tope alcanzado'), ' Se ha borrado detalle antes de tiempo. El que queda empieza ', fecha(a.detalle_desde), '.'),
+        h('table', { class: 'plazos' }, h('tbody', {},
+          fila('Alertas, sus pruebas e informes', dias(a.dias_alertas), ''),
+          fila('Consultas DNS y conexiones', dias(a.dias_red), 'Para revisar lo ya visitado cuando cambia una lista'),
+          fila('Detalle de lo demás', dias(a.dias_detalle), a.modo === 'personal' ? 'Lo idéntico se guarda una vez, con cuántas veces pasó' : 'Cada evento por separado'))),
+        h('p', { class: 'explica suave' }, `Modo ${a.modo}. `, a.modo === 'personal' ? ['Para guardar el máximo, arranca el servidor con ', h('code', {}, 'GRAVITY_MODE=empresa'), '.'] : ['Para ocupar poco, arranca el servidor con ', h('code', {}, 'GRAVITY_MODE=personal'), '.'])))];
+}
+
 /* ---------- rutas ---------- */
 
-const PANTALLAS = { resumen: ['Resumen', verResumen], alertas: ['Alertas', verAlertas], eventos: ['Eventos', verEventos], sensores: ['Sensores', verSensores], listas: ['Listas', verListas], cuenta: ['Cambiar contraseña', verCuenta] };
+const PANTALLAS = { resumen: ['Resumen', verResumen], alertas: ['Alertas', verAlertas], eventos: ['Eventos', verEventos], sensores: ['Sensores', verSensores], listas: ['Listas', verListas], informes: ['Informes', verInformes], cuenta: ['Cambiar contraseña', verCuenta] };
 let turno = 0, anterior = '';
 
 async function pinta() {

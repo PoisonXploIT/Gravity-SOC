@@ -278,7 +278,7 @@ func TestNoSePierdenCampos(t *testing.T) {
 	quiero := db.RecentEvent{AgentID: "sensor-windows-PC", OSType: "windows", EventType: "process_creation", SourceIP: "192.0.2.10",
 		SourceHost: "PC", SourceUser: "inventado", DestinationIP: "192.0.2.99", DestinationPort: 443, ProcessName: "a.exe",
 		ProcessGUID: "{1}", ProcessID: 42, CommandLine: "a.exe --x", HashSHA256: "SHA256=00", ParentImage: "padre.exe",
-		DNSQueryType: "A", SysmonEventID: 1, RawMessage: "crudo"}
+		DNSQueryType: "A", SysmonEventID: 1, RawMessage: "crudo", Hits: 1}
 	if e != quiero {
 		t.Errorf("\n hay    %+v\n quiero %+v", e, quiero)
 	}

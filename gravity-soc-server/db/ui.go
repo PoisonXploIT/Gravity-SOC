@@ -1,9 +1,11 @@
 package db
 
 import (
+	"cmp"
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -124,17 +126,42 @@ func GetAlert(id int64) (a Alert, notas []Note, eventos []RecentEvent, err error
 		return a, nil, nil, err
 	}
 
-	desde, err1 := time.Parse(formatoFecha, a.Timestamp)
-	hasta, err2 := time.Parse(formatoFecha, a.LastSeen)
-	if err := errors.Join(err1, err2); err != nil {
+	args, err := a.argumentos()
+	if err != nil {
 		return a, nil, nil, err
 	}
-	eventos, err = consultaEventos(`WHERE id IN (
-			SELECT id FROM (SELECT id FROM events WHERE domain = ? AND timestamp BETWEEN ? AND ? ORDER BY id LIMIT 100)
-			UNION SELECT id FROM (SELECT id FROM events WHERE process_guid = ? AND ? <> '' AND agent_id = ? ORDER BY id LIMIT 100))
-		ORDER BY timestamp, id`,
-		a.Domain, fecha(desde.Add(-10*time.Minute)), fecha(hasta.Add(10*time.Minute)), a.ProcessGUID, a.ProcessGUID, a.AgentID)
+	if eventos, err = consultaEventos(`WHERE id IN (`+pruebas+`)`, args...); err != nil {
+		return a, nil, nil, err
+	}
+	err = a.separa(eventos)
 	return a, notas, eventos, err
+}
+
+// separa saca de las lineas agrupadas lo que hizo el proceso de la alerta: es
+// identico al resto, pero con su hora y su numero de proceso.
+func (a Alert) separa(eventos []RecentEvent) error {
+	p := resume(a.AgentID, a.ProcessGUID)
+	rows, err := DB.Query(`SELECT event_id, process_id, seen FROM process_refs WHERE process = ? ORDER BY event_id LIMIT 100`, p[:])
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, pid int
+		var visto int64
+		if err := rows.Scan(&id, &pid, &visto); err != nil {
+			return err
+		}
+		for i := range eventos {
+			if e := &eventos[i]; e.ID == id {
+				e.ProcessGUID, e.ProcessID, e.Timestamp, e.Hits, e.LastSeen = a.ProcessGUID, pid, fecha(time.Unix(visto, 0)), 1, ""
+			}
+		}
+	}
+	slices.SortStableFunc(eventos, func(x, y RecentEvent) int {
+		return cmp.Or(cmp.Compare(x.Timestamp, y.Timestamp), cmp.Compare(x.ID, y.ID))
+	})
+	return rows.Err()
 }
 
 // SetAlert cambia el estado de una alerta y guarda la nota de quien lo hizo
@@ -185,7 +212,8 @@ func SearchEvents(f EventFilter) ([]RecentEvent, error) {
 		suma(c, a...)
 	}
 	if !f.From.IsZero() {
-		suma("timestamp >= ?", fecha(f.From))
+		// Una linea agrupada empieza hasta 10 minutos antes de su ultima vez
+		suma("timestamp >= ? AND MAX(timestamp, last_seen) >= ?", fecha(f.From.Add(-SlotSeconds*time.Second)), fecha(f.From))
 	}
 	if !f.To.IsZero() {
 		suma("timestamp <= ?", fecha(f.To))
@@ -248,13 +276,13 @@ func GetOverview(ahora time.Time) (Overview, error) {
 	if err != nil {
 		return o, err
 	}
-	err = recorrer(`SELECT COALESCE(agent_id, ''), strftime('%s', substr(timestamp, 1, 20)) / 600, COUNT(*) FROM events WHERE timestamp >= ? GROUP BY 1, 2`,
+	err = recorrer(`SELECT agent_id, slot, total FROM activity_slots WHERE slot >= ?`,
 		func(agente string, t int64, n int) {
 			if o.Events[agente] == nil {
 				o.Events[agente] = map[int64]int{}
 			}
 			o.Events[agente][t] = n
-		}, inicio)
+		}, tramo)
 	if err != nil {
 		return o, err
 	}

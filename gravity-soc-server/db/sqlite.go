@@ -7,12 +7,12 @@ import (
 	"os"
 	"time"
 
-	"gravity-soc-server/models"
-
 	_ "modernc.org/sqlite"
 )
 
 var DB *sql.DB
+
+var rutaFichero string // donde esta la base de datos, para medirla
 
 // formatoFecha es como se guardan todas las fechas: UTC y ordenables como texto.
 const formatoFecha = "2006-01-02T15:04:05Z"
@@ -42,27 +42,13 @@ func InitDB(filepath string) {
 
 	// Una sola conexion: SQLite solo admite un escritor
 	DB.SetMaxOpenConns(1)
+	rutaFichero = filepath
+	recientes.vaciar()
 
 	if err := migrar(DB); err != nil {
 		log.Fatalf("Error preparando la DB: %v", err)
 	}
 	log.Println("[DB] SQLite (WAL) inicializada. Tablas: events, correlations, agents, api_keys")
-}
-
-// InsertEvent guarda un evento individual
-func InsertEvent(e models.Event) error {
-	sysmonID := 0
-	if e.Payload.SysmonEventID != nil {
-		sysmonID = *e.Payload.SysmonEventID
-	}
-	_, err := DB.Exec(`INSERT INTO events (timestamp, agent_id, os, event_type, severity, source_ip, source_host, source_user,
-			destination_ip, destination_port, domain, process_name, process_guid, process_id, command_line, hash_sha256,
-			parent_image, dns_query_type, sysmon_event_id, raw_message)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		fecha(e.Timestamp), e.AgentID, e.OS, e.EventType, e.Severity, e.Source.IP, e.Source.Hostname, e.Source.User,
-		e.Destination.IP, e.Destination.Port, e.Destination.Domain, e.Process.Name, e.Process.ProcessGuid, e.Process.ID,
-		e.Process.CommandLine, e.Process.HashSHA256, e.Process.ParentImage, e.Payload.DNSQueryType, sysmonID, e.RawMessage)
-	return err
 }
 
 // CorrelationRecord es una amenaza confirmada para guardar
@@ -160,20 +146,22 @@ type RecentEvent struct {
 	DNSQueryType    string `json:"dns_query_type"`
 	SysmonEventID   int    `json:"sysmon_event_id"`
 	RawMessage      string `json:"raw_message"`
+	Hits            int    `json:"hits"`      // veces que se repitio identico
+	LastSeen        string `json:"last_seen"` // la ultima, si se repitio
 }
 
 // GetDailyStats obtiene las metricas de hoy (hora local del servidor)
 func GetDailyStats() (StatsDaily, error) {
 	var s StatsDaily
-	hoy := fecha(inicioDelDia(time.Now()))
-	err := DB.QueryRow(`SELECT COUNT(*),
-			COALESCE(SUM(event_type = 'dns_alert'), 0),
-			COALESCE(SUM(os = 'windows' AND severity IN ('high', 'critical')), 0)
-		FROM events WHERE timestamp >= ?`, hoy).Scan(&s.TotalEvents, &s.NetworkAlerts, &s.HostAlerts)
+	ahora := time.Now()
+	err := DB.QueryRow(`SELECT COALESCE(SUM(total), 0),
+			COALESCE(SUM(CASE WHEN event_type = 'dns_alert' THEN total END), 0),
+			COALESCE(SUM(CASE WHEN event_type <> 'dns_alert' THEN severe END), 0)
+		FROM activity WHERE day = ?`, dia(ahora)).Scan(&s.TotalEvents, &s.NetworkAlerts, &s.HostAlerts)
 	if err != nil {
 		return s, err
 	}
-	err = DB.QueryRow(`SELECT COUNT(*) FROM correlations WHERE last_seen >= ?`, hoy).Scan(&s.Correlations)
+	err = DB.QueryRow(`SELECT COUNT(*) FROM correlations WHERE last_seen >= ?`, fecha(inicioDelDia(ahora))).Scan(&s.Correlations)
 	return s, err
 }
 
@@ -208,7 +196,7 @@ func consultaEventos(condicion string, args ...any) ([]RecentEvent, error) {
 	rows, err := DB.Query(`SELECT id, COALESCE(timestamp, ''), COALESCE(agent_id, ''), COALESCE(os, ''), COALESCE(event_type, ''),
 			COALESCE(severity, ''), COALESCE(source_ip, ''), source_host, source_user, COALESCE(destination_ip, ''), destination_port,
 			COALESCE(domain, ''), COALESCE(process_name, ''), COALESCE(process_guid, ''), process_id, command_line, hash_sha256,
-			parent_image, dns_query_type, sysmon_event_id, COALESCE(raw_message, '')
+			parent_image, dns_query_type, sysmon_event_id, COALESCE(raw_message, ''), hits, last_seen
 		FROM events `+condicion, args...)
 	if err != nil {
 		return nil, err
@@ -220,7 +208,7 @@ func consultaEventos(condicion string, args ...any) ([]RecentEvent, error) {
 		var e RecentEvent
 		if err := rows.Scan(&e.ID, &e.Timestamp, &e.AgentID, &e.OSType, &e.EventType, &e.Severity, &e.SourceIP, &e.SourceHost,
 			&e.SourceUser, &e.DestinationIP, &e.DestinationPort, &e.Domain, &e.ProcessName, &e.ProcessGUID, &e.ProcessID,
-			&e.CommandLine, &e.HashSHA256, &e.ParentImage, &e.DNSQueryType, &e.SysmonEventID, &e.RawMessage); err != nil {
+			&e.CommandLine, &e.HashSHA256, &e.ParentImage, &e.DNSQueryType, &e.SysmonEventID, &e.RawMessage, &e.Hits, &e.LastSeen); err != nil {
 			return nil, err
 		}
 		events = append(events, e)
@@ -274,32 +262,4 @@ func GetAgents() ([]Agent, error) {
 		agentes = append(agentes, a)
 	}
 	return agentes, rows.Err()
-}
-
-// PurgeOldEvents elimina eventos y amenazas mas antiguos que los dias indicados
-func PurgeOldEvents(days int) (int64, error) {
-	corte := time.Now().AddDate(0, 0, -days)
-	limite := fecha(corte)
-	for q, arg := range map[string]any{
-		`DELETE FROM agent_signal WHERE slot < ?`:                                                     corte.Unix() / SlotSeconds,
-		`DELETE FROM sessions WHERE expires_at < ?`:                                                   fecha(time.Now()),
-		`DELETE FROM alert_notes WHERE alert_id IN (SELECT id FROM correlations WHERE last_seen < ?)`: limite,
-	} {
-		if _, err := DB.Exec(q, arg); err != nil {
-			return 0, err
-		}
-	}
-	var total int64
-	for _, q := range []string{`DELETE FROM events WHERE timestamp < ?`, `DELETE FROM correlations WHERE last_seen < ?`} {
-		r, err := DB.Exec(q, limite)
-		if err != nil {
-			return total, err
-		}
-		n, err := r.RowsAffected()
-		if err != nil {
-			return total, err
-		}
-		total += n
-	}
-	return total, nil
 }

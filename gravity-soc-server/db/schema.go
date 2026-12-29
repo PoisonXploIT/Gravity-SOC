@@ -121,6 +121,46 @@ var migraciones = []string{
 		user TEXT NOT NULL,
 		created_at TEXT NOT NULL
 	);`,
+
+	// 6: ocupar poco. hits y last_seen cuentan los eventos identicos; keep
+	// aparta las pruebas de una alerta; process_refs dice en que linea quedo
+	// cada proceso agrupado; activity y activity_slots guardan los recuentos,
+	// que siguen sirviendo cuando se borra el detalle. El dia de lo anterior a
+	// esta version se toma en UTC.
+	`ALTER TABLE events ADD COLUMN hits INTEGER NOT NULL DEFAULT 1;
+	ALTER TABLE events ADD COLUMN last_seen TEXT NOT NULL DEFAULT '';
+	ALTER TABLE events ADD COLUMN keep INTEGER NOT NULL DEFAULT 0;
+	DROP INDEX idx_agent;
+	DROP INDEX idx_domain;
+	DROP INDEX idx_event_process;
+	CREATE INDEX idx_domain ON events(domain) WHERE domain <> '';
+	CREATE INDEX idx_event_process ON events(process_guid) WHERE process_guid <> '';
+	CREATE TABLE process_refs (
+		process BLOB NOT NULL,
+		event_id INTEGER NOT NULL,
+		process_id INTEGER NOT NULL,
+		seen INTEGER NOT NULL,
+		PRIMARY KEY (process, event_id)
+	) WITHOUT ROWID;
+	CREATE TABLE activity (
+		day TEXT NOT NULL,
+		agent_id TEXT NOT NULL,
+		event_type TEXT NOT NULL,
+		process_name TEXT NOT NULL,
+		total INTEGER NOT NULL,
+		severe INTEGER NOT NULL,
+		PRIMARY KEY (day, agent_id, event_type, process_name)
+	) WITHOUT ROWID;
+	CREATE TABLE activity_slots (
+		agent_id TEXT NOT NULL,
+		slot INTEGER NOT NULL,
+		total INTEGER NOT NULL,
+		PRIMARY KEY (agent_id, slot)
+	) WITHOUT ROWID;
+	INSERT INTO activity SELECT substr(timestamp, 1, 10), COALESCE(agent_id, ''), COALESCE(event_type, ''), COALESCE(process_name, ''),
+		COUNT(*), COALESCE(SUM(severity IN ('high', 'critical')), 0) FROM events WHERE timestamp IS NOT NULL GROUP BY 1, 2, 3, 4;
+	INSERT INTO activity_slots SELECT COALESCE(agent_id, ''), strftime('%s', substr(timestamp, 1, 20)) / 600, COUNT(*) FROM events
+		WHERE strftime('%s', substr(timestamp, 1, 20)) IS NOT NULL GROUP BY 1, 2;`,
 }
 
 // migrar lleva la base de datos a la ultima version sin perder datos. Cada
