@@ -1,0 +1,6 @@
+.git
+dist
+prueba
+**/*.db*
+**/gravity-tls
+**/.env

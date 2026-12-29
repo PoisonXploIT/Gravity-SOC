@@ -2,8 +2,11 @@ module gravity-soc-server
 
 go 1.24.0
 
+replace gravity-soc-comun => ../gravity-soc-comun
+
 require (
 	github.com/go-pdf/fpdf v0.6.0
+	gravity-soc-comun v0.0.0
 	modernc.org/sqlite v1.46.1
 )
 

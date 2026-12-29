@@ -4,14 +4,14 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"syscall"
 	"time"
 
+	"gravity-soc-comun/servicio"
 	"gravity-soc-server/api"
 	"gravity-soc-server/certs"
 	"gravity-soc-server/correlator"
@@ -21,11 +21,35 @@ import (
 
 func main() {
 	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "instalar":
+			os.Exit(ordenInstalar(os.Args[2:]))
+		case "desinstalar":
+			os.Exit(yo.OrdenDesinstalar(os.Args[2:]))
+		case "estado":
+			os.Exit(yo.OrdenEstado())
+		case "version":
+			fmt.Println(servicio.VersionLarga())
+			return
+		}
+	}
+	yo.PreparaRegistro()
+	if err := yo.CargarConfig(); err != nil {
+		log.Fatalf("[CONFIG] %v", err)
+	}
+	if len(os.Args) > 1 {
 		os.Exit(comando(os.Args[1:], os.Stdout, os.Stderr))
 	}
+	if err := yo.Ejecutar(servir); err != nil {
+		log.Fatalf("[CRITICAL] %v", err)
+	}
+}
+
+// servir atiende hasta que se cancele ctx
+func servir(ctx context.Context) error {
 
 	log.Println("===============================================")
-	log.Println("GRAVITY SOC SERVER (Cerebro L2)")
+	log.Printf("GRAVITY SOC SERVER (Cerebro L2), version %s", servicio.VersionLarga())
 	log.Println("===============================================")
 
 	// 1. Cuanto se guarda, y base de datos (WAL)
@@ -56,12 +80,10 @@ func main() {
 	}
 	correlator.UseLists(gestor.Buscar)
 	gestor.AlCambiar = correlator.Review
-	ctxListas, pararListas := context.WithCancel(context.Background())
-	defer pararListas()
 	if len(fuentes) == 0 {
 		log.Printf("[LISTAS] AVISO: sin listas de dominios maliciosos (GRAVITY_LISTAS=off)")
 	} else {
-		go gestor.Run(ctxListas)
+		go gestor.Run(ctx)
 	}
 
 	// 2. Iniciar limpieza del cache de correlacion
@@ -117,17 +139,14 @@ func main() {
 		}
 	}()
 
-	// Mantener vivo hasta señal de apagado
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-	<-sigs
-
+	<-ctx.Done()
 	log.Println("[INFO] Apagando el Cerebro L2 ordenadamente...")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	limite, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := servidor.Shutdown(ctx); err != nil {
+	if err := servidor.Shutdown(limite); err != nil {
 		log.Printf("[API] Se cierran conexiones a medias: %v", err)
 	}
 	db.DB.Close()
 	log.Println("Base de datos sincronizada y cerrada.")
+	return nil
 }

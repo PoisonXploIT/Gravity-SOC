@@ -64,12 +64,16 @@ func cliente(t *tls.Config) *http.Client {
 // tambien lo da un puerto HTTPS al que se le habla en HTTP, y eso no quiere
 // decir que el evento este mal.
 func enviar(ctx context.Context, c *http.Client, url string, cuerpo []byte) (codigo int, deGravity bool, err error) {
+	return enviarCon(ctx, c, url, os.Getenv("GRAVITY_API_KEY"), cuerpo)
+}
+
+func enviarCon(ctx context.Context, c *http.Client, url, clave string, cuerpo []byte) (codigo int, deGravity bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(cuerpo))
 	if err != nil {
 		return 0, false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if clave := os.Getenv("GRAVITY_API_KEY"); clave != "" {
+	if clave != "" {
 		req.Header.Set("X-API-Key", clave)
 	}
 	resp, err := c.Do(req)
@@ -148,4 +152,22 @@ func Heartbeats(ctx context.Context, url string, tc *tls.Config, cada time.Durat
 		case <-t.C:
 		}
 	}
+}
+
+// Probar envia una senal de vida y explica en claro que falla, si falla algo
+func Probar(ctx context.Context, url string, t *tls.Config, clave string, e models.Event) error {
+	b, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	codigo, _, err := enviarCon(ctx, cliente(t), url, clave, b)
+	switch {
+	case err != nil:
+		return fmt.Errorf("no se llega al servidor: %w", err)
+	case codigo == http.StatusUnauthorized || codigo == http.StatusForbidden:
+		return errors.New("el servidor no acepta la clave")
+	case codigo < 200 || codigo > 299:
+		return fmt.Errorf("el servidor responde HTTP %d: revisa la dirección", codigo)
+	}
+	return nil
 }

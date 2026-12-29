@@ -24,6 +24,10 @@ const ayuda = `Uso:
   gravity-server usuario borrar NOMBRE
   gravity-server usuario lista
   gravity-server huella                       huella del certificado, para los agentes
+  gravity-server instalar                     lo instala como servicio, para que arranque solo
+  gravity-server desinstalar                  quita el servicio; pregunta si tambien los datos
+  gravity-server estado                       dice si esta instalado y en marcha
+  gravity-server version
 
 Usa la base de datos de GRAVITY_DB_PATH (la misma que el servidor). El servidor
 puede estar en marcha: no hace falta reiniciarlo.

@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, ubuntu-24.04-arm]
-        modulo: [gravity-soc-server, gravity-soc-agent]
+        modulo: [gravity-soc-server, gravity-soc-agent, gravity-soc-comun]
     defaults:
       run:
         shell: bash
@@ -36,7 +36,10 @@ jobs:
           cache-dependency-path: ${{ matrix.modulo }}/go.sum
       - name: Formato
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
-      - run: go mod verify
+      - name: Dependencias sin alterar
+        # go no sabe comprobar el modulo comun, que esta en este mismo repo
+        run: |
+          ! go mod verify 2>&1 | grep -vE '^(all modules verified|gravity-soc-comun v0.0.0: missing ziphash.*)$'
       - run: go vet ./...
       - run: go test -count=1 ./...
       - name: Pruebas con detector de carreras
@@ -66,6 +69,70 @@ jobs:
             done
           done
 
+  instalador:
+    name: Instalar y quitar en ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: "**/go.sum"
+      - name: Compilar
+        shell: bash
+        run: |
+          mkdir prueba; x=$(go env GOEXE)
+          (cd gravity-soc-server && go build -o "../prueba/gravity-server$x" .)
+          (cd gravity-soc-agent && go build -o "../prueba/gravity-agent$x" .)
+          (cd gravity-soc-comun && go build -o "../prueba/gravity-lector$x" ./pruebas/lector)
+      - name: Con systemd
+        if: runner.os == 'Linux'
+        run: sudo GRAVITY_MAQUINA_DESECHABLE=1 gravity-soc-comun/pruebas/instalador-linux.sh prueba
+      - name: Con servicios de Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GRAVITY_MAQUINA_DESECHABLE: "1"
+        run: ./gravity-soc-comun/pruebas/instalador-windows.ps1 prueba
+
+  paquetes:
+    name: Paquetes e imagen de Docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: "**/go.sum"
+      - name: Paquetes
+        working-directory: gravity-soc-comun
+        run: |
+          go run ./empaquetar -version 0.0.0-prueba -salida ../dist
+          cd ../dist && sha256sum -c SHA256SUMS.txt
+          tar xzf gravity-soc-0.0.0-prueba-linux-x64.tar.gz
+          gravity-soc-0.0.0-prueba-linux-x64/gravity-server version | grep -F 0.0.0-prueba
+      - name: Imagen de Docker
+        run: |
+          docker build -t gravity .
+          docker run -d --name gravity -v datos:/app/data gravity
+          for i in $(seq 30); do [ "$(docker inspect -f '{{.State.Health.Status}}' gravity)" = healthy ] && break; sleep 2; done
+          docker logs gravity
+          test "$(docker inspect -f '{{.State.Health.Status}}' gravity)" = healthy
+          docker exec gravity gravity-server clave crear agente prueba > /dev/null
+          test "$(docker exec gravity id -u)" != 0
+
   vulnerabilidades:
     name: Vulnerabilidades conocidas (${{ matrix.modulo }})
     runs-on: ubuntu-latest
@@ -73,7 +140,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        modulo: [gravity-soc-server, gravity-soc-agent]
+        modulo: [gravity-soc-server, gravity-soc-agent, gravity-soc-comun]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

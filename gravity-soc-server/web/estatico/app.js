@@ -356,7 +356,7 @@ async function verSensores() {
 
 function claveNueva(r, para) {
   const lineas = para === 'agente' ? [`GRAVITY_SERVER_URL=${location.origin}/api/v1/events`, r.huella && `GRAVITY_SERVER_FINGERPRINT=${r.huella}`, `GRAVITY_API_KEY=${r.clave}`].filter(Boolean).join('\n') : r.clave;
-  return h('section', { class: 'caja resalta' }, h('h2', {}, `Clave de «${r.nombre}» creada`), h('p', {}, para === 'agente' ? 'Pon estas variables en el agente de ese equipo. ' : 'Envíala en la cabecera X-API-Key. ', h('b', {}, 'La clave no se vuelve a mostrar.')),
+  return h('section', { class: 'caja resalta' }, h('h2', {}, `Clave de «${r.nombre}» creada`), h('p', {}, para === 'agente' ? ['Instala el agente en ese equipo y pega estos datos cuando los pida. ', /^(127\.|localhost)/.test(location.hostname) && 'Esta dirección solo sirve en este mismo equipo. '] : 'Envíala en la cabecera X-API-Key. ', h('b', {}, 'La clave no se vuelve a mostrar.')),
     h('pre', { class: 'secreto' }, lineas), h('div', { class: 'acciones' }, h('button', { type: 'button', class: 'principal', onclick: () => copia(lineas, 'Datos') }, 'Copiar'), h('button', { type: 'button', onclick: e => e.target.closest('.caja').remove() }, 'Ya la he guardado')));
 }
 

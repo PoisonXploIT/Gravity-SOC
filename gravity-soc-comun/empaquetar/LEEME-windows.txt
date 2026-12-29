@@ -1,0 +1,35 @@
+GRAVITY SOC PARA WINDOWS
+
+Extrae antes todos los ficheros de este .zip en una carpeta.
+
+INSTALAR TODO EN ESTE EQUIPO
+  1. Doble clic en INSTALAR.cmd y acepta el permiso de administrador.
+  2. Contesta a las preguntas. Con Intro vale lo recomendado.
+  3. Guarda la contraseña que aparece: no se vuelve a mostrar.
+  Después abre la dirección que te indica, por ejemplo http://127.0.0.1:8443
+
+  Para vigilar este equipo hace falta tener Sysmon, de Microsoft. Gravity no lo
+  instala. gravity-sysmon.xml es una configuración de ejemplo.
+
+EL SERVIDOR ESTÁ EN OTRO EQUIPO
+  1. En Gravity, entra en Sensores, da de alta este equipo y copia los datos.
+  2. Aquí, doble clic en INSTALAR SOLO EL AGENTE.cmd y pega esos datos.
+
+QUÉ CAMBIA EN EL EQUIPO
+  - Dos servicios que arrancan solos: GravityServidor y GravityAgente. Cada uno
+    corre con una cuenta propia, sin permisos de administrador.
+  - Programas: C:\Program Files\Gravity SOC
+  - Datos y configuración: C:\ProgramData\Gravity SOC
+  - La cuenta del agente entra en el grupo «Lectores del registro de eventos».
+  - Solo si eliges vigilar otros equipos: una regla del cortafuegos que abre el
+    puerto en redes privadas y de dominio, nunca en las públicas.
+
+ACTUALIZAR
+  Extrae la versión nueva y abre su INSTALAR.cmd. Conserva datos y configuración.
+
+QUITARLO
+  DESINSTALAR.cmd, o desde Configuración > Aplicaciones instaladas.
+  Pregunta si quieres borrar también los datos.
+
+OTRAS ÓRDENES, en una consola de administrador
+  "C:\Program Files\Gravity SOC\gravity-server.exe" ayuda

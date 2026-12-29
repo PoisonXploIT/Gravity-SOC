@@ -2,15 +2,14 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"gravity-soc-agent/collector"
@@ -18,27 +17,67 @@ import (
 	"gravity-soc-agent/queue"
 	"gravity-soc-agent/sender"
 	"gravity-soc-agent/tailer"
+	"gravity-soc-comun/servicio"
 )
 
+const ayuda = `Uso:
+  gravity-agent                 arranca el agente en esta consola
+  gravity-agent instalar        lo instala como servicio; pide los datos que da Gravity en Sensores
+  gravity-agent desinstalar     quita el servicio; pregunta si tambien los datos
+  gravity-agent estado          dice si esta instalado y en marcha
+  gravity-agent version
+`
+
 func main() {
-	log.Println("Iniciando Gravity SOC Agent...")
-
-	// Contexto cancelable para apagado seguro
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	if err := collector.Check(ctx); err != nil {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "instalar":
+			os.Exit(ordenInstalar(os.Args[2:]))
+		case "desinstalar":
+			os.Exit(yo.OrdenDesinstalar(os.Args[2:]))
+		case "estado":
+			os.Exit(yo.OrdenEstado())
+		case "version":
+			fmt.Println(servicio.VersionLarga())
+			return
+		case "ayuda", "-h", "--help":
+			fmt.Print(ayuda)
+			return
+		}
+		fmt.Fprint(os.Stderr, ayuda)
+		os.Exit(2)
+	}
+	yo.PreparaRegistro()
+	if err := yo.CargarConfig(); err != nil {
+		log.Fatalf("[CONFIG] %v", err)
+	}
+	if err := yo.Ejecutar(trabajar); err != nil {
 		log.Fatalf("[CRITICAL] %v", err)
 	}
+}
 
-	// Interceptar señales de sistema (Ctrl+C, SIGTERM)
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-
-	hostname, err := os.Hostname()
-	if err != nil || hostname == "" {
-		hostname = "unknown"
+func equipo() string {
+	h, err := os.Hostname()
+	if err != nil || h == "" {
+		return "unknown"
 	}
+	return h
+}
+
+// latido es la senal de que el agente sigue vivo
+func latido(agentID string) models.Event {
+	return models.Event{Timestamp: time.Now().UTC(), AgentID: agentID, OS: runtime.GOOS, EventType: "agent_heartbeat",
+		Severity: "info", RawMessage: "heartbeat_ping", Source: models.Source{Hostname: equipo()}}
+}
+
+// trabajar vigila hasta que se cancele ctx
+func trabajar(ctx context.Context) error {
+	log.Printf("Iniciando Gravity SOC Agent... version %s", servicio.VersionLarga())
+
+	if err := collector.Check(ctx); err != nil {
+		return err
+	}
+	hostname := equipo()
 	agentID := "sensor-" + runtime.GOOS + "-" + hostname
 
 	// Los eventos esperan en disco hasta que el servidor los confirma
@@ -56,7 +95,7 @@ func main() {
 	}
 	cola, err := queue.Open(filepath.Join(dataDir, "cola"), int64(maxMB)<<20)
 	if err != nil {
-		log.Fatalf("[CRITICAL] No se puede usar la carpeta de datos %s: %v", dataDir, err)
+		return fmt.Errorf("no se puede usar la carpeta de datos %s: %w", dataDir, err)
 	}
 
 	serverURL := os.Getenv("GRAVITY_SERVER_URL")
@@ -67,7 +106,7 @@ func main() {
 
 	tlsConfig, err := sender.Pin(os.Getenv("GRAVITY_SERVER_FINGERPRINT"))
 	if err != nil {
-		log.Fatalf("[CRITICAL] GRAVITY_SERVER_FINGERPRINT: %v", err)
+		return fmt.Errorf("GRAVITY_SERVER_FINGERPRINT: %w", err)
 	}
 	if strings.HasPrefix(strings.ToLower(serverURL), "http:") {
 		log.Printf("[WARNING] La conexion con L2 no va cifrada: usa https:// y GRAVITY_SERVER_FINGERPRINT")
@@ -100,19 +139,16 @@ func main() {
 	}
 	lanzar(func() { sender.Run(ctx, serverURL, tlsConfig, cola) })
 	lanzar(func() {
-		sender.Heartbeats(ctx, serverURL, tlsConfig, 30*time.Second, func() models.Event {
-			return models.Event{Timestamp: time.Now().UTC(), AgentID: agentID, OS: runtime.GOOS, EventType: "agent_heartbeat",
-				Severity: "info", RawMessage: "heartbeat_ping", Source: models.Source{Hostname: hostname}}
-		})
+		sender.Heartbeats(ctx, serverURL, tlsConfig, 30*time.Second, func() models.Event { return latido(agentID) })
 	})
 
 	// Esperar terminación
-	<-sigs
+	<-ctx.Done()
 	log.Println("Señal de apagado recibida. Cerrando agente...")
-	cancel()
 	tareas.Wait()
 	if err := cola.Close(); err != nil {
 		log.Printf("[WARNING] Error cerrando la cola: %v", err)
 	}
 	log.Println("Apagado completo. Adiós.")
+	return nil
 }

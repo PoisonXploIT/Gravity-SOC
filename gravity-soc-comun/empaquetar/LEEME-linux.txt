@@ -1,0 +1,32 @@
+GRAVITY SOC PARA LINUX Y RASPBERRY PI
+
+Hace falta systemd (Raspberry Pi OS, Debian, Ubuntu, Fedora, Arch...).
+
+SERVIDOR
+  sudo ./gravity-server instalar
+  Contesta a las preguntas y guarda la contraseña: no se vuelve a mostrar.
+  Para que otros equipos le envíen eventos, elige «También otros de mi red».
+
+AGENTE
+  Vigila el registro DNS de Pi-hole, Unbound o dnsmasq.
+  1. En Gravity, entra en Sensores, da de alta este equipo y copia los datos.
+  2. sudo ./gravity-agent instalar   y pega esos datos.
+
+QUÉ CAMBIA EN EL EQUIPO
+  - Servicios gravity-servidor y gravity-agente, cada uno con su usuario sin
+    privilegios y sin poder escribir fuera de su carpeta.
+  - Programas: /usr/local/bin/gravity-server y /usr/local/bin/gravity-agent
+  - Configuración: /etc/gravity-soc     Datos: /var/lib/gravity-soc
+  - No toca el cortafuegos.
+
+ESTADO Y REGISTRO
+  gravity-server estado
+  sudo journalctl -u gravity-servidor -f
+
+ACTUALIZAR
+  Extrae la versión nueva y repite «instalar». Conserva datos y configuración.
+
+QUITARLO
+  sudo gravity-server desinstalar
+  sudo gravity-agent desinstalar
+  Preguntan si quieres borrar también los datos.

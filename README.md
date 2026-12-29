@@ -18,7 +18,7 @@ Centro de Operaciones de Seguridad (SOC) distribuido, ligero y asimetrico.
                           - Watchdog de sensores
                           - Plazos de conservacion y tope de tamano
                           - API REST + Reportes PDF
-                          - Deployable en Docker
+                          - Servicio de Windows, systemd o Docker
                           |
               +-----------+-----------+
               |                       |
@@ -122,80 +122,61 @@ La tabla `correlations` guarda todas las alertas consolidadas con:
 
 Consultable via `/api/v1/correlations` o usada en el reporte PDF diario.
 
-## Puesta en marcha
+## Instalacion
 
-### Opcion A: Compilacion local (Makefile)
+Cada paquete lleva el servidor, el agente y un `LEEME.txt`. Se crean con `cd gravity-soc-comun && go run ./empaquetar -version 3.0.0` y quedan en `dist/`, con sus huellas SHA-256.
+
+### Windows
+
+1. Extrae el `.zip` y abre `INSTALAR.cmd`. Pide permiso de administrador y hace tres preguntas.
+2. Guarda la contrasena que aparece y abre la direccion que indica.
+
+Para vigilar ese equipo tiene que estar Sysmon instalado: Gravity no lo instala ni lo cambia. Los programas no llevan firma digital, asi que Windows puede avisar al abrirlos: compara antes la huella del `.zip` con la de `SHA256SUMS.txt`.
+
+### Linux y Raspberry Pi (con systemd)
 
 ```bash
-# Compilar todo (server + agent windows + agent linux)
-make all
-
-# Solo servidor
-make server
-
-# Solo agent para Windows
-make agent-windows
-
-# Solo agent para Raspberry Pi (ARM)
-make agent-linux
+tar xzf gravity-soc-*-linux-arm64.tar.gz && cd gravity-soc-*-linux-arm64
+sudo ./gravity-server instalar
 ```
 
-### Opcion B: Docker (servidor L2)
+### Vigilar otros equipos
+
+Al instalar el servidor, elige «Tambien otros de mi red». Despues, en la pantalla **Sensores**, da de alta el equipo, copia los datos y pegalos en el instalador del agente (`INSTALAR SOLO EL AGENTE.cmd` o `sudo ./gravity-agent instalar`). Antes de instalar nada comprueba que el servidor responde, que es el tuyo y que acepta la clave.
+
+### Que hace el instalador
+
+| | Windows | Linux |
+|---|---|---|
+| Servicios, que arrancan solos | `GravityServidor`, `GravityAgente` | `gravity-servidor`, `gravity-agente` |
+| Cuenta sin privilegios | `NT SERVICE\GravityServidor`, `NT SERVICE\GravityAgente` | `gravity-servidor`, `gravity-agente` |
+| Programas | `C:\Program Files\Gravity SOC` | `/usr/local/bin` |
+| Configuracion | `C:\ProgramData\Gravity SOC\*.env` | `/etc/gravity-soc/*.env` |
+| Datos | `C:\ProgramData\Gravity SOC` | `/var/lib/gravity-soc` |
+| Cortafuegos | Abre el puerto en redes privadas, solo si vigilas otros equipos | No lo toca |
+
+El agente de Windows no es administrador: su cuenta entra en el grupo «Lectores del registro de eventos». Si algo falla a mitad, se deshace.
+
+```bash
+gravity-server estado                 # en marcha o no, y donde esta cada cosa
+gravity-server instalar               # sobre una instalacion: actualiza y conserva todo
+gravity-server desinstalar            # pregunta si tambien borra los datos
+gravity-server instalar --si --red    # sin preguntas; --modo, --puerto, --usuario, --sin-agente
+```
+
+Tras cambiar un fichero de configuracion, reinicia el servicio.
+
+### Docker (solo el servidor)
 
 ```bash
 docker build -t gravity-soc-server .
-docker run -d \
-  -p 8443:8443 \
-  -v gravity-data:/app/data \
-  -v gravity-reports:/app/reports \
-  --name gravity gravity-soc-server
-docker exec gravity ./gravity-server clave crear agente pc-oficina
+docker run -d --restart unless-stopped -p 8443:8443 -v gravity-data:/app/data --name gravity gravity-soc-server
+docker exec gravity gravity-server usuario crear ana
 ```
 
-### Opcion C: Manual
+### Sin instalar
 
-```bash
-# Servidor
-cd gravity-soc-server
-go mod tidy
-go build -o gravity-server .
-
-# Agent Windows
-cd gravity-soc-agent
-GOOS=windows GOARCH=amd64 go build -o gravity-agent.exe .
-
-# Agent Linux ARM (Pi Zero 2 W)
-GOOS=linux GOARCH=arm go build -o gravity-agent-linux .
-```
-
-### Configuracion
-
-Copia `.env.example` a `.env` y ajusta:
-
-```bash
-# Servidor
-GRAVITY_PORT=:8443
-GRAVITY_MODE=personal
-GRAVITY_WEBHOOK_URL=https://hooks.slack.com/services/XXX
-
-# Agente
-GRAVITY_SERVER_URL=https://ip-del-servidor:8443/api/v1/events
-GRAVITY_SERVER_FINGERPRINT=sha256:la-huella-del-servidor
-GRAVITY_API_KEY=la-clave-de-este-agente
-```
-
-## Ejecutar
-
-```bash
-# 1. Arrancar servidor L2
-./gravity-server
-
-# 2. Arrancar agent en Windows (como admin)
-./gravity-agent.exe
-
-# 3. Arrancar agent en Raspberry Pi
-GRAVITY_SERVER_URL=https://ip-servidor:8443/api/v1/events GRAVITY_SERVER_FINGERPRINT=sha256:... GRAVITY_API_KEY=... ./gravity-agent-linux
-```
+`make` deja los programas en `bin/`. La configuracion sale de las variables de entorno, del fichero que diga `GRAVITY_CONFIG` o de un `.env` en la misma carpeta que el programa (copia `.env.example`). Las variables de entorno mandan.
 
 ## Endpoints API
 
@@ -335,6 +316,7 @@ Tras un corte de luz puede repetirse el ultimo segundo de envios. La correlacion
 
 | Variable | Default | Descripcion |
 |----------|---------|-------------|
+| `GRAVITY_CONFIG` | (vacio) | Fichero de configuracion, si no esta instalado como servicio. Sirve tambien para el agente |
 | `GRAVITY_PORT` | `:8443` | Puerto de escucha |
 | `GRAVITY_DB_PATH` | `./gravity-soc.db` | Ruta SQLite |
 | `GRAVITY_API_KEY` | (vacio) | Clave maestra, solo para la transicion desde la 2.0 |
@@ -365,8 +347,8 @@ Tras un corte de luz puede repetirse el ultimo segundo de envios. La correlacion
 
 ## Requisitos
 
-- Go >= 1.22
-- Windows: Sysmon instalado + permisos admin
+- Para compilar: Go >= 1.24
+- Windows: Sysmon instalado y permiso de administrador para instalar
 - Linux: log DNS accesible (Unbound, Pi-hole, dns-spy)
 - Raspberry Pi Zero 2 W: ARMv6 (GOARCH=arm)
 - Raspberry Pi 5: ARM64 (GOARCH=arm64)
