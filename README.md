@@ -8,6 +8,8 @@ Lightweight distributed SOC platform in Go. Client-server architecture for real-
 
 Centro de Operaciones de Seguridad (SOC) distribuido, ligero y asimetrico.
 
+**¿Es tu primera vez?** Empieza por la [guia facil](docs/GUIA.md): que es, como se lee y que hacer cuando avisa.
+
 ## Arquitectura
 
 ```
@@ -158,6 +160,17 @@ sudo ./gravity-server instalar
 
 Al instalar el servidor, elige «Tambien otros de mi red». Despues, en la pantalla **Sensores**, da de alta el equipo, copia los datos y pegalos en el instalador del agente (`INSTALAR SOLO EL AGENTE.cmd` o `sudo ./gravity-agent instalar`). Antes de instalar nada comprueba que el servidor responde, que es el tuyo y que acepta la clave.
 
+### Avisos en el escritorio (Windows)
+
+`gravity-avisos.exe`, del paquete de Windows, avisa aunque el navegador este cerrado:
+
+1. En **Sensores**, crea una clave de tipo «Avisos en mi PC (Windows)» y pulsa Copiar.
+2. Abre `gravity-avisos.exe`. Lee los datos del portapapeles, comprueba la conexion y lo vacia.
+
+Con una alerta alta o critica saca una ventana con sonido, siempre a la vista, y la repite cada 5 minutos hasta que alguien la revisa. Las medias son un mensaje, una vez. Tambien dice si un equipo deja de enviar o si el servidor no responde. Crea el acceso directo «Gravity SOC» en el escritorio y arranca al iniciar sesion, con la cuenta de quien lo usa y sin administrador.
+
+Su clave solo sirve para preguntar que hay sin revisar, y se guarda cifrada con la cuenta de Windows (DPAPI). Fuera de ese equipo, o en Linux, usa el [webhook](#webhook-a-sec-dashboard).
+
 ### Que hace el instalador
 
 | | Windows | Linux |
@@ -173,7 +186,7 @@ El agente de Windows no es administrador: su cuenta entra en el grupo «Lectores
 
 ```bash
 gravity-server estado                 # en marcha o no, y donde esta cada cosa
-gravity-server instalar               # sobre una instalacion: actualiza y conserva todo
+gravity-server instalar               # sobre una instalacion: dice las dos versiones, actualiza y conserva todo
 gravity-server desinstalar            # pregunta si tambien borra los datos
 gravity-server instalar --si --red    # sin preguntas; --modo, --puerto, --usuario, --sin-agente
 ```
@@ -197,6 +210,7 @@ docker exec gravity gravity-server usuario crear ana
 | Ruta | Metodo | Descripcion |
 |------|--------|-------------|
 | `/api/v1/events` | POST | Ingesta de eventos (agentes L1) |
+| `/api/v1/avisos` | GET | Alertas sin revisar y sensores caidos, solo con una clave de avisos |
 | `/api/v1/health` | GET | Health check del servidor |
 | `/api/v1/stats` | GET | Estadisticas diarias + estado de agentes |
 | `/api/v1/correlations` | GET | Correlaciones confirmadas (JSON) |
@@ -224,6 +238,11 @@ Despues, abre `https://ip-del-servidor:8443`. Con el certificado que crea Gravit
 - **Deteccion**: estado de cada lista de dominios maliciosos, tus dominios permitidos o vigilados, los comportamientos que se buscan y lo que has dado por normal.
 - **Informes**: un PDF por dia, y cuanto ocupa y cuanto dura lo guardado.
 - **Sensores**: alta de equipos con los datos listos para copiar, y anulacion de claves.
+- **Guia**: como funciona, que hacer con cada alerta, tres casos inventados para practicar y un recorrido por las pantallas.
+
+Todas se actualizan solas. El boton «En directo» las pausa, y avisa si se pierde la conexion.
+
+![Guia interactiva](docs/img/guia.png)
 
 ![Detalle de una alerta](docs/img/alerta.png)
 
@@ -234,7 +253,7 @@ Las capturas llevan datos inventados. Letra: Atkinson Hyperlegible (SIL OFL 1.1)
 | | `GRAVITY_MODE=personal` (por defecto) | `GRAVITY_MODE=empresa` |
 |---|---|---|
 | Detalle de cada evento | 24 horas | 1 ano |
-| Consultas DNS, conexiones y eventos graves | 7 dias | 1 ano |
+| Consultas DNS, conexiones y eventos poco comunes | 7 dias | 1 ano |
 | Alertas, sus pruebas e informes diarios | 90 dias | 3 anos |
 | Eventos identicos | Una linea cada 10 minutos, con cuantas veces y hasta cuando | Cada uno por separado |
 | Tope de la base de datos | 200 MB | Sin tope: vigila el disco |
@@ -254,6 +273,7 @@ Cada agente tiene la suya, y se puede anular sin tocar las demas:
 # En el equipo del servidor, con el mismo GRAVITY_DB_PATH. No hace falta reiniciarlo
 ./gravity-server clave crear agente pc-oficina    # solo envia eventos, y siempre como "pc-oficina"
 ./gravity-server clave crear lectura panel        # solo consulta la API
+./gravity-server clave crear avisos mi-pc         # solo sabe que hay sin revisar
 ./gravity-server clave lista
 ./gravity-server clave anular pc-oficina          # deja de servir al momento
 ```
