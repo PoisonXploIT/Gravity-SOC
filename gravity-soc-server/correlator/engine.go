@@ -10,6 +10,7 @@ import (
 
 	"gravity-soc-server/db"
 	"gravity-soc-server/models"
+	"gravity-soc-server/reglas"
 	"gravity-soc-server/webhook"
 )
 
@@ -72,6 +73,8 @@ type Engine struct {
 	anotar    func(db.Agent) error
 	notificar func(webhook.Alert)
 	marcas    func(dominio string) []string // listas en las que esta un dominio
+	programas *reglas.Motor                 // nil si las reglas estan apagadas
+	guardarP  func(db.ProgramAlert, time.Duration) (int64, bool, error)
 
 	mu         sync.Mutex
 	propios    map[string]string     // dominio -> "permitido" o "vigilado"
@@ -90,6 +93,7 @@ func nuevoEngine(ventana, agrupar time.Duration) *Engine {
 		anotar:    db.SaveAgent,
 		notificar: func(webhook.Alert) {},
 		marcas:    func(string) []string { return nil },
+		guardarP:  db.SaveProgramAlert,
 		alertas:   make(map[string]aviso),
 		consultas: make(map[string][]consulta),
 		agentes:   make(map[string]*agente),
@@ -233,6 +237,7 @@ func (e *Engine) Process(ev models.Event) {
 	if ev.EventType == "agent_heartbeat" {
 		return
 	}
+	e.mirarPrograma(ev)
 	dominio := models.NormalizeDomain(ev.Destination.Domain)
 	if dominio == "" {
 		return

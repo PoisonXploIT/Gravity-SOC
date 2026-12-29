@@ -226,3 +226,29 @@ func TestNoSeVigilaASiMismo(t *testing.T) {
 		t.Errorf("%d eventos, enviados %d, propios %d, ultimo %d", d.n, c.enviados, c.propios, c.ultimo)
 	}
 }
+
+func TestEventosDeAtaque(t *testing.T) {
+	e := uno(t, eventoXML(1, 1, "Image", `C:\a.exe`, "ParentProcessGuid", "{p}", "ParentCommandLine", "padre /x", "OriginalFileName", "PowerShell.EXE"))
+	if e.Process.ParentGuid != "{p}" || e.Process.ParentCommand != "padre /x" || e.Process.Original != "PowerShell.EXE" {
+		t.Errorf("faltan datos del padre: %+v", e.Process)
+	}
+	e = uno(t, eventoXML(1, 10, "SourceImage", `C:\a.exe`, "SourceProcessGUID", "{1}", "TargetImage", `C:\Windows\System32\lsass.exe`, "GrantedAccess", "0x1010"))
+	if e.EventType != "process_access" || e.Process.Name != `C:\a.exe` || e.RawMessage != `TargetImage=C:\Windows\System32\lsass.exe GrantedAccess=0x1010` {
+		t.Errorf("acceso a lsass: %+v", e)
+	}
+	e = uno(t, eventoXML(1, 20, "Operation", "Created", "Name", "x", "Destination", "cmd.exe"))
+	if e.EventType != "wmi_persistence" || e.RawMessage != "Operation=Created Name=x Destination=cmd.exe" {
+		t.Errorf("wmi: %+v", e)
+	}
+	for xml, quiero := range map[string]bool{
+		eventoXML(1, 10, "TargetImage", `C:\Windows\explorer.exe`):           true,
+		eventoXML(1, 10, "TargetImage", `C:\Windows\System32\LSASS.exe`):     false,
+		eventoXML(1, 6, "Signed", "true", "SignatureStatus", "Valid"):        true,
+		eventoXML(1, 6, "Signed", "false", "SignatureStatus", "Unavailable"): false,
+		eventoXML(1, 1, "Image", `C:\a.exe`):                                 false,
+	} {
+		if got := sobra(parseEventos([]byte(xml))[0]); got != quiero {
+			t.Errorf("sobra = %v en %s", got, xml)
+		}
+	}
+}

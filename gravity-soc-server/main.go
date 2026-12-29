@@ -31,6 +31,11 @@ func main() {
 		case "version":
 			fmt.Println(servicio.VersionLarga())
 			return
+		case "reglas":
+			if len(os.Args) == 2 {
+				listarReglas(os.Stdout)
+				return
+			}
 		}
 	}
 	yo.PreparaRegistro()
@@ -79,6 +84,9 @@ func servir(ctx context.Context) error {
 		log.Fatalf("[LISTAS] No se pueden leer los dominios propios: %v", err)
 	}
 	correlator.UseLists(gestor.Buscar)
+	if err := correlator.UseRules(os.Getenv("GRAVITY_REGLAS"), os.Getenv("GRAVITY_SENSIBILIDAD")); err != nil {
+		return fmt.Errorf("reglas sobre programas: %w", err)
+	}
 	gestor.AlCambiar = correlator.Review
 	if len(fuentes) == 0 {
 		log.Printf("[LISTAS] AVISO: sin listas de dominios maliciosos (GRAVITY_LISTAS=off)")

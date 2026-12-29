@@ -6,6 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"gravity-soc-server/db"
+	"gravity-soc-server/models"
 )
 
 func ejecuta(args ...string) (int, string, string) {
@@ -87,5 +91,32 @@ func TestOrdenesDeUsuarios(t *testing.T) {
 		if n, _, _ := ejecuta(mal...); n != 1 {
 			t.Errorf("%v: %d", mal, n)
 		}
+	}
+}
+
+func TestMedirNoCambiaNada(t *testing.T) {
+	ruta := filepath.Join(t.TempDir(), "m.db")
+	t.Setenv("GRAVITY_DB_PATH", ruta)
+	db.InitDB(ruta)
+	if err := db.InsertEvent(models.Event{Timestamp: time.Now().UTC(), AgentID: "pc", OS: "windows", EventType: "process_creation",
+		Process: models.Process{Name: `C:\Windows\System32\vssadmin.exe`, CommandLine: "vssadmin delete shadows /all /for=secreto", ProcessGuid: "{1}"}}); err != nil {
+		t.Fatal(err)
+	}
+	db.DB.Close()
+	var out, errOut strings.Builder
+	if c := comando([]string{"reglas", "medir"}, &out, &errOut); c != 0 || !strings.Contains(out.String(), "critica") || !strings.Contains(out.String(), "vssadmin.exe") {
+		t.Errorf("codigo %d: %s%s", c, out.String(), errOut.String())
+	}
+	if strings.Contains(out.String(), "secreto") {
+		t.Error("sin pedir detalle ensena la orden")
+	}
+	out.Reset()
+	if comando([]string{"reglas", "medir", "detalle"}, &out, &errOut); !strings.Contains(out.String(), "secreto") {
+		t.Errorf("con detalle no ensena la orden: %s", out.String())
+	}
+	db.InitDB(ruta)
+	defer db.DB.Close()
+	if l, err := db.GetDailyCorrelations(10); err != nil || len(l) != 0 {
+		t.Errorf("medir ha creado alertas: %+v, error %v", l, err)
 	}
 }

@@ -161,6 +161,25 @@ var migraciones = []string{
 		COUNT(*), COALESCE(SUM(severity IN ('high', 'critical')), 0) FROM events WHERE timestamp IS NOT NULL GROUP BY 1, 2, 3, 4;
 	INSERT INTO activity_slots SELECT COALESCE(agent_id, ''), strftime('%s', substr(timestamp, 1, 20)) / 600, COUNT(*) FROM events
 		WHERE strftime('%s', substr(timestamp, 1, 20)) IS NOT NULL GROUP BY 1, 2;`,
+
+	// 7: alertas por lo que hacen los programas. detail guarda el caso entero,
+	// para que se entienda aunque sus eventos ya no esten.
+	`ALTER TABLE correlations ADD COLUMN kind TEXT NOT NULL DEFAULT 'dominio';
+	ALTER TABLE correlations ADD COLUMN title TEXT NOT NULL DEFAULT '';
+	ALTER TABLE correlations ADD COLUMN severity TEXT NOT NULL DEFAULT 'alta';
+	ALTER TABLE correlations ADD COLUMN signature TEXT NOT NULL DEFAULT '';
+	ALTER TABLE correlations ADD COLUMN detail TEXT NOT NULL DEFAULT '';
+	CREATE INDEX idx_corr_signature ON correlations(signature) WHERE signature <> '';
+	CREATE TABLE exceptions (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		signature TEXT NOT NULL,
+		rules TEXT NOT NULL,
+		program TEXT NOT NULL,
+		title TEXT NOT NULL,
+		note TEXT NOT NULL,
+		user TEXT NOT NULL,
+		created_at TEXT NOT NULL
+	);`,
 }
 
 // migrar lleva la base de datos a la ultima version sin perder datos. Cada

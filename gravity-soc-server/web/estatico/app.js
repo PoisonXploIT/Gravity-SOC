@@ -48,7 +48,7 @@ const SENSOR = {
 const GRAVEDAD = { critical: ['critica', 'rombo', 'Crítica'], high: ['critica', 'rombo', 'Alta'] };
 const TIPOS = {
   network_dns: 'Consulta DNS', dns_alert: 'Alerta DNS', process_creation: 'Proceso iniciado', network_connection: 'Conexión de red',
-  create_remote_thread: 'Hilo en otro proceso', file_creation: 'Fichero creado', registry_event: 'Cambio en el registro',
+  create_remote_thread: 'Hilo en otro proceso', process_access: 'Acceso a otro proceso', process_tampering: 'Proceso alterado', driver_load: 'Controlador cargado', wmi_persistence: 'Orden en WMI', file_creation: 'Fichero creado', registry_event: 'Cambio en el registro',
 };
 const tipo = t => TIPOS[t] || t;
 const gravedad = g => GRAVEDAD[g] ? estado(...GRAVEDAD[g]) : h('span', { class: 'suave' }, { info: 'Informativa', medium: 'Media' }[g] || g || 'Sin indicar');
@@ -119,8 +119,10 @@ function verCuenta() {
 
 /* ---------- resumen ---------- */
 
+const PESO = { critica: ['critica', 'rombo', 'Crítica'], alta: ['critica', 'rombo', 'Alta'], media: ['aviso', 'rombo', 'Media'] };
+const deProgramas = a => a.kind === 'programa';
 const lineaAlerta = (a, actual) => h('li', {}, h('a', { href: '#/alertas/' + a.id, 'aria-current': actual && 'true' },
-  h('span', { class: 'dominio' }, a.domain), estado(...ESTADOS[a.status]),
+  h('span', { class: deProgramas(a) ? 'suceso' : 'dominio' }, a.title || a.domain), h('span', { class: 'marcas' }, deProgramas(a) && ESTADOS_ABIERTOS.has(a.status) && estado(...PESO[a.severity]), estado(...ESTADOS[a.status])),
   h('span', { class: 'suave' }, `${equipo(a)}, ${programa(a.process) || 'proceso desconocido'}`), h('span', { class: 'suave' }, fecha(a.last_seen))));
 
 function cuentaAlertas(n) { const c = $('cuenta'); c.hidden = !n; c.textContent = n; c.title = plural(n, 'alerta sin revisar', 'alertas sin revisar'); }
@@ -140,15 +142,15 @@ async function verResumen() {
         mal.length === 1 ? ' no da señal desde ' : ' no dan señal, el último desde ', fecha(mal.map(a => a.last_seen).sort().at(-1)), '.'];
   return [
     h('div', { class: 'fila-titulo' }, h('div', { class: 'titular' }, h('h1', {}, frase), h('p', {}, cobertura),
-      sinListas ? h('p', { class: 'error' }, 'No hay ninguna lista de dominios maliciosos cargada. ', h('a', { href: '#/listas' }, 'Ver listas'))
-        : viejas.length > 0 && h('p', { class: 'error' }, `Sin actualizar desde hace más de dos días: ${viejas.map(x => x.nombre).join(', ')}. `, h('a', { href: '#/listas' }, 'Ver listas')),
+      sinListas ? h('p', { class: 'error' }, 'No hay ninguna lista de dominios maliciosos cargada. ', h('a', { href: '#/deteccion' }, 'Ver listas'))
+        : viejas.length > 0 && h('p', { class: 'error' }, `Sin actualizar desde hace más de dos días: ${viejas.map(x => x.nombre).join(', ')}. `, h('a', { href: '#/deteccion' }, 'Ver listas')),
       d.almacen.lleno && h('p', { class: 'error' }, 'La base de datos ha llegado a su tope. ', h('a', { href: '#/informes' }, 'Ver el espacio'))),
       d.agents.length > 0 && h('a', { class: 'boton', href: '/api/v1/reports/daily.pdf', download: true }, 'Descargar informe de hoy (PDF)')),
     d.agents.length > 0 && franja(d),
     h('div', { class: 'dos' },
       h('section', {}, h('h2', {}, 'Alertas de las últimas 24 horas'),
         d.alerts.length ? [h('ul', { class: 'alertas' }, d.alerts.slice(0, 8).map(a => lineaAlerta(a))), d.alerts.length > 8 && h('p', { class: 'explica' }, h('a', { href: '#/alertas?estado=' }, 'Ver todas las alertas'))]
-          : h('div', { class: 'vacio' }, h('b', {}, 'Ninguna alerta'), h('p', {}, 'Salta una cuando un equipo consulta un dominio que está en las ', h('a', { href: '#/listas' }, 'listas de dominios maliciosos'), ' o que un sensor de red ha marcado.'))),
+          : h('div', { class: 'vacio' }, h('b', {}, 'Ninguna alerta'), h('p', {}, 'Salta una cuando un equipo consulta un dominio que está en las ', h('a', { href: '#/deteccion' }, 'listas de dominios maliciosos'), ', o cuando un programa hace algo sospechoso.'))),
       h('div', { class: 'pila' }, recuento('Dominios con más alertas, 7 días', d.domains, true), recuento('Equipos con más alertas, 7 días', d.hosts)))];
 }
 
@@ -241,7 +243,7 @@ function segun(a, marca) {
 
 const desactiva = t => t.replace(/\./g, '[.]');
 
-function verDetalle({ alerta: a, notas, eventos }) {
+function verDetalle({ alerta: a, notas, eventos, caso }) {
   const marca = eventos.find(e => e.event_type === 'dns_alert');
   const inicio = eventos.find(e => e.event_type === 'process_creation' && e.process_guid === a.process_guid);
   // Lo mismo repetido seguido se cuenta en una sola linea
@@ -259,26 +261,40 @@ function verDetalle({ alerta: a, notas, eventos }) {
   const [form, error] = formulario({ class: 'pila', onclick: e => { if (e.target.name === 'estado') pulsado = e.target.value; } }, [campo('Nota', nota),
     h('div', { class: 'acciones' }, boton('en_curso', 'Empezar a investigar', 'principal'), boton('cerrada', 'Cerrar alerta'), boton('falso_positivo', 'Es un falso positivo'), boton('nueva', 'Volver a nueva'),
       h('button', { name: 'estado', value: a.status }, 'Guardar solo la nota'))], (d, f) => cambia(d, f, pulsado));
-  const indicadores = [desactiva(a.domain), a.ip, inicio?.hash_sha256].filter(Boolean).join('\n');
+  const hash = inicio?.hash_sha256 || caso?.hash;
+  const indicadores = [desactiva(a.domain), a.ip, caso && a.process, hash].filter(Boolean).join('\n');
+  const visto = a.hits === 1 ? ['Se ha visto una vez, ', fecha(a.timestamp), '.'] : [`Se ha visto ${N.format(a.hits)} veces, entre `, fecha(a.timestamp), ' y ', fecha(a.last_seen), '.'];
   return h('article', { class: 'detalle' },
-    h('div', {}, h('p', { class: 'solo-movil' }, h('a', { href: '#/alertas?' + new URLSearchParams(filtroAlertas) }, 'Volver a la lista')), estado(...ESTADOS[a.status]),
-      h('h1', {}, h('span', { class: 'mono' }, a.domain)),
-      h('p', { class: 'explica' }, h('b', {}, equipo(a)), ' ha consultado este dominio con ', h('b', {}, prog), '. ',
+    h('div', {}, h('p', { class: 'solo-movil' }, h('a', { href: '#/alertas?' + new URLSearchParams(filtroAlertas) }, 'Volver a la lista')), h('span', { class: 'marcas' }, caso && estado(...PESO[a.severity]), estado(...ESTADOS[a.status])),
+      h('h1', {}, caso ? a.title : h('span', { class: 'mono' }, a.domain)),
+      caso ? h('p', { class: 'explica' }, 'En ', h('b', {}, equipo(a)), caso.usuario && [', con el usuario ', h('b', {}, caso.usuario)], '. ', visto) : h('p', { class: 'explica' }, h('b', {}, equipo(a)), ' ha consultado este dominio con ', h('b', {}, prog), '. ',
         segun(a, marca), ' ',
-        a.hits === 1 ? ['Se ha visto una vez, ', fecha(a.timestamp), '.'] : [`Se ha visto ${N.format(a.hits)} veces, entre `, fecha(a.timestamp), ' y ', fecha(a.last_seen), '.'],
+        visto,
         a.past && ' Se encontró al revisar eventos ya guardados: el dominio se añadió a las listas después o se instalaron más tarde.'),
       h('div', { class: 'acciones' }, h('button', { type: 'button', onclick: () => copia(indicadores, 'Indicadores') }, 'Copiar indicadores'),
         h('a', { class: 'boton', href: '#/eventos?' + new URLSearchParams({ sensor: a.agent_id, desde: new Date(Date.parse(a.timestamp) - 3e5).toISOString().slice(0, 19) + 'Z', hasta: new Date(Date.parse(a.last_seen) + 3e5).toISOString().slice(0, 19) + 'Z' }) }, 'Ver todo lo que hizo el equipo'),
-        ESTADOS_ABIERTOS.has(a.status) && h('button', { type: 'button', onclick: async e => {
-          if (!confirm(`¿Permitir «${a.domain}» y sus subdominios? No volverán a dar alertas en ningún equipo, y las abiertas pasarán a falso positivo. Puedes quitarlo en Listas.`)) return;
+        caso && ESTADOS_ABIERTOS.has(a.status) && h('button', { type: 'button', onclick: async e => {
+          if (!confirm(`¿Dar esto por normal? «${prog}» con esta misma orden no volverá a avisar por estos indicios. Si hace algo más, o si el programa cambia, avisará. Puedes quitarlo en Detección.`)) return;
+          e.target.disabled = true;
+          try { const r = await api('excepciones', { metodo: 'POST', cuerpo: { alerta: a.id, nota: nota.value } }); avisa(`Dado por normal. ${plural(r.cerradas, 'alerta pasa', 'alertas pasan')} a falso positivo.`); await pinta(); actualizaCuenta(); }
+          catch (x) { if (!caducada(x)) avisa(x.message); e.target.disabled = false; }
+        } }, 'Es normal, no avisar más'),
+        !caso && ESTADOS_ABIERTOS.has(a.status) && h('button', { type: 'button', onclick: async e => {
+          if (!confirm(`¿Permitir «${a.domain}» y sus subdominios? No volverán a dar alertas en ningún equipo, y las abiertas pasarán a falso positivo. Puedes quitarlo en Detección.`)) return;
           e.target.disabled = true;
           try { const r = await api('dominios', { metodo: 'POST', cuerpo: { dominio: a.domain, tipo: 'permitido', nota: '' } }); avisa(`Dominio permitido. ${plural(r.cerradas, 'alerta pasa', 'alertas pasan')} a falso positivo.`); await pinta(); actualizaCuenta(); }
           catch (x) { if (!caducada(x)) avisa(x.message); e.target.disabled = false; }
         } }, 'Permitir este dominio'))),
+    caso && h('section', {}, h('h2', {}, 'Por qué avisa'), h('ol', { class: 'cadena', 'aria-label': 'Quién abrió a quién' }, caso.cadena.map(x => h('li', {}, x))),
+      h('ul', { class: 'indicios' }, [...caso.indicios].sort((x, y) => y.puntos - x.puntos).map(i => h('li', {},
+        h('div', { class: 'fila-indicio' }, h('b', {}, i.nombre), h('span', { class: 'num suave', title: 'Peso de este indicio' }, `+${i.puntos}`)),
+        h('p', {}, i.porque), h('p', { class: 'suave' }, h('span', { class: 'mono' }, i.detalle), i.programa && i.programa !== prog && `, en ${i.programa}`, ', técnica ', h('a', { href: 'https://attack.mitre.org/techniques/' + i.tecnica.replace('.', '/') + '/', target: '_blank', rel: 'noreferrer' }, i.tecnica))))),
+      h('p', { class: 'suave' }, `Suma ${N.format(caso.puntos)} puntos. Se avisa desde 60; desde 100 es alta y desde 150, crítica.`)),
+    caso?.descifrada && h('section', {}, h('h2', {}, 'La orden escondida, descifrada'), h('pre', { class: 'secreto' }, caso.descifrada)),
     h('section', {}, h('h2', {}, 'Programa y equipo'), h('dl', { class: 'datos explica' },
       dato('Equipo', a.host || 'Sin nombre'), dato('IP', a.ip, true), dato('Sensor', a.agent_id), dato('Programa', a.process, true),
-      dato('Línea de comandos', inicio?.command_line, true), dato('Lo inició', inicio?.parent_image, true), dato('Usuario', inicio?.source_user), dato('Hash', inicio?.hash_sha256, true)),
-      !inicio && h('p', { class: 'suave' }, 'No ha llegado el evento de inicio de este programa, así que faltan su línea de comandos y su hash.')),
+      dato('Línea de comandos', inicio?.command_line || caso?.orden, true), dato('Lo inició', inicio?.parent_image || caso?.padre, true), dato('Con la orden', caso?.orden_padre, true), dato('Usuario', inicio?.source_user || caso?.usuario), dato('Hash', hash, true)),
+      !inicio && !caso && h('p', { class: 'suave' }, 'No ha llegado el evento de inicio de este programa, así que faltan su línea de comandos y su hash.')),
     h('section', {}, h('h2', {}, 'Qué pasó'), eventos.length ? h('ol', { class: 'linea-tiempo explica' }, pasos.slice(0, 40).map(({ e, veces, fin }) => h('li', { class: e.event_type === 'dns_alert' && 'grave' },
       fecha(e.timestamp, fSegundos), ' ', h('b', {}, tipo(e.event_type)), veces > 1 && [`, ${N.format(veces)} veces hasta las `, fecha(fin, fSegundos)], h('br'), h('span', { class: 'suave' }, e.source_host || e.agent_id, resumenEvento(e) && ': '), h('span', { class: 'mono' }, resumenEvento(e))))) : h('p', { class: 'suave' }, 'Los eventos de esta alerta ya se han purgado.'),
       pasos.length > 40 && h('p', { class: 'suave explica' }, `Se muestran los 40 primeros pasos de ${pasos.length}.`)),
@@ -360,28 +376,42 @@ function claveNueva(r, para) {
     h('pre', { class: 'secreto' }, lineas), h('div', { class: 'acciones' }, h('button', { type: 'button', class: 'principal', onclick: () => copia(lineas, 'Datos') }, 'Copiar'), h('button', { type: 'button', onclick: e => e.target.closest('.caja').remove() }, 'Ya la he guardado')));
 }
 
-/* ---------- listas ---------- */
+/* ---------- deteccion ---------- */
 
-async function verListas() {
-  const d = await api('listas');
+async function verDeteccion() {
+  const [d, g] = await Promise.all([api('listas'), api('reglas')]);
   const sinFecha = t => t.startsWith('0001');
   const estadoLista = x => x.vieja && !sinFecha(x.comprobada) ? estado('critica', 'mal', 'Sin actualizar') : !x.dominios ? estado('aviso', 'reloj', x.error ? 'No se pudo descargar' : 'Descargando') : x.error ? estado('aviso', 'reloj', 'Reintentando') : estado('bien', 'bien', 'Al día');
   const actualizar = h('button', { type: 'button', onclick: async e => {
     e.target.disabled = true;
-    try { await api('listas/actualizar', { metodo: 'POST' }); avisa('Comprobando todas las listas. Tarda unos segundos.'); setTimeout(() => { if (location.hash === '#/listas') pinta(); }, 6000); }
+    try { await api('listas/actualizar', { metodo: 'POST' }); avisa('Comprobando todas las listas. Tarda unos segundos.'); setTimeout(() => { if (location.hash === '#/deteccion') pinta(); }, 6000); }
     catch (x) { if (!caducada(x)) avisa(x.message); e.target.disabled = false; }
   } }, 'Actualizar ahora');
   const [form, error] = formulario({}, [campo('Dominio (incluye sus subdominios)', h('input', { name: 'dominio', required: true, placeholder: 'ejemplo.com', autocapitalize: 'none', spellcheck: 'false' })),
     campo('Qué hacer', lista('tipo', 'vigilado', [['vigilado', 'Avisar siempre'], ['permitido', 'No avisar nunca']])), h('button', { class: 'principal' }, 'Guardar dominio')],
   async x => { const r = await api('dominios', { metodo: 'POST', cuerpo: { ...x, nota: '' } }); avisa(`«${r.dominio}» guardado.${r.cerradas ? ` ${plural(r.cerradas, 'alerta pasa', 'alertas pasan')} a falso positivo.` : ''}`); await pinta(); actualizaCuenta(); });
   const quita = n => h('button', { type: 'button', onclick: async e => { e.target.disabled = true; try { await api('dominios/' + encodeURIComponent(n), { metodo: 'DELETE' }); avisa(`«${n}» quitado.`); pinta(); } catch (x) { if (!caducada(x)) avisa(x.message); e.target.disabled = false; } } }, 'Quitar');
-  return [h('div', { class: 'fila-titulo' }, h('div', { class: 'titular' }, h('h1', {}, 'Listas'), h('p', { class: 'suave' }, 'Dominios maliciosos conocidos. El servidor las descarga y compara aquí dentro: nadie de fuera sabe qué consultan tus equipos.')), d.listas.length > 0 && actualizar),
+  return [h('div', { class: 'fila-titulo' }, h('div', { class: 'titular' }, h('h1', {}, 'Detección'), h('p', { class: 'suave' }, 'Con qué se compara lo que hacen tus equipos. Todo se mira dentro del servidor: nadie de fuera sabe qué visitan ni qué ejecutan.'))),
+    h('div', { class: 'fila-titulo' }, h('h2', {}, 'Dominios maliciosos conocidos'), d.listas.length > 0 && actualizar),
     d.listas.length ? h('div', { class: 'tabla' }, h('table', {}, h('thead', {}, h('tr', {}, ['Lista', 'Estado', 'Dominios', 'Último cambio', 'Última comprobación'].map(x => h('th', { scope: 'col' }, x)))),
       h('tbody', {}, d.listas.map(x => h('tr', {}, h('td', {}, x.web ? h('a', { href: x.web, target: '_blank', rel: 'noreferrer' }, x.nombre) : x.nombre), h('td', { title: x.error }, estadoLista(x), x.error && h('div', { class: 'suave' }, x.error)),
         h('td', { class: 'num', 'data-t': 'Dominios:' }, N.format(x.dominios)), h('td', { 'data-t': !sinFecha(x.cambio) && 'Cambió' }, sinFecha(x.cambio) ? '' : fecha(x.cambio)), h('td', { 'data-t': !sinFecha(x.comprobada) && 'Comprobada' }, sinFecha(x.comprobada) ? '' : fecha(x.comprobada))))))) : h('div', { class: 'vacio' }, h('b', {}, 'Sin listas'), h('p', {}, 'El servidor se ha arrancado con ', h('code', {}, 'GRAVITY_LISTAS=off'), '.')),
     h('section', { class: 'caja separada' }, h('h2', {}, 'Tus dominios'), h('p', { class: 'suave' }, 'Lo que decidas aquí manda sobre las listas. «Avisar siempre» también revisa los últimos 7 días.'), form, error),
     d.dominios.length > 0 && h('div', { class: 'tabla' }, h('table', {}, h('thead', {}, h('tr', {}, ['Dominio', 'Qué hace', 'Añadido', ''].map(x => h('th', { scope: 'col' }, x)))),
-      h('tbody', {}, d.dominios.map(x => h('tr', {}, h('td', { class: 'mono' }, x.domain), h('td', {}, x.kind === 'permitido' ? estado('', 'bien', 'No avisa nunca') : estado('critica', 'rombo', 'Avisa siempre')), h('td', {}, fecha(x.created_at), ` por ${x.user}`), h('td', {}, quita(x.domain)))))))];
+      h('tbody', {}, d.dominios.map(x => h('tr', {}, h('td', { class: 'mono' }, x.domain), h('td', {}, x.kind === 'permitido' ? estado('', 'bien', 'No avisa nunca') : estado('critica', 'rombo', 'Avisa siempre')), h('td', {}, fecha(x.created_at), ` por ${x.user}`), h('td', {}, quita(x.domain))))))), verReglas(g)];
+}
+
+function verReglas(g) {
+  const grupos = Map.groupBy ? Map.groupBy(g.reglas, r => r.grupo) : g.reglas.reduce((m, r) => m.set(r.grupo, [...(m.get(r.grupo) || []), r]), new Map());
+  const quita = x => h('button', { type: 'button', onclick: async e => { e.target.disabled = true; try { await api('excepciones/' + x.id, { metodo: 'DELETE' }); avisa('Vuelve a vigilarse.'); pinta(); } catch (y) { if (!caducada(y)) avisa(y.message); e.target.disabled = false; } } }, 'Quitar');
+  return h('section', { class: 'bloque' }, h('h2', {}, 'Comportamientos sospechosos'),
+    g.umbral ? h('p', { class: 'explica' }, `${g.reglas.length} señales sobre lo que hacen los programas. Cada una pesa unos puntos, y se avisa cuando las de una misma cadena de programas suman ${g.umbral}. Así una sola cosa rara no molesta, pero varias juntas sí.`)
+      : h('p', { class: 'error' }, 'Están apagadas: el servidor se ha arrancado con GRAVITY_REGLAS=off.'),
+    [...grupos].map(([n, l]) => h('details', { class: 'grupo' }, h('summary', {}, h('b', {}, n), h('span', { class: 'suave' }, ` ${l.length}`)), h('ul', { class: 'indicios' }, l.sort((a, b) => b.puntos - a.puntos).map(r => h('li', {},
+      h('div', { class: 'fila-indicio' }, h('b', {}, r.nombre), h('span', { class: 'num suave' }, r.puntos >= g.umbral ? `${r.puntos}, avisa sola` : r.puntos)), h('p', { class: 'suave' }, r.porque)))))),
+    h('h2', {}, 'Lo que has dado por normal'), g.excepciones.length ? h('div', { class: 'tabla' }, h('table', {}, h('thead', {}, h('tr', {}, ['Programa', 'Qué avisaba', 'Desde', ''].map(x => h('th', { scope: 'col' }, x)))),
+      h('tbody', {}, g.excepciones.map(x => h('tr', {}, h('td', { title: x.program }, programa(x.program)), h('td', {}, x.title, x.note && h('div', { class: 'suave' }, x.note)), h('td', {}, fecha(x.created_at), ` por ${x.user}`), h('td', {}, quita(x)))))))
+      : h('p', { class: 'suave' }, 'Nada todavía. Se añade desde una alerta, con «Es normal, no avisar más».'));
 }
 
 /* ---------- informes y espacio ---------- */
@@ -413,7 +443,7 @@ async function verInformes() {
 
 /* ---------- rutas ---------- */
 
-const PANTALLAS = { resumen: ['Resumen', verResumen], alertas: ['Alertas', verAlertas], eventos: ['Eventos', verEventos], sensores: ['Sensores', verSensores], listas: ['Listas', verListas], informes: ['Informes', verInformes], cuenta: ['Cambiar contraseña', verCuenta] };
+const PANTALLAS = { resumen: ['Resumen', verResumen], alertas: ['Alertas', verAlertas], eventos: ['Eventos', verEventos], sensores: ['Sensores', verSensores], deteccion: ['Detección', verDeteccion], informes: ['Informes', verInformes], cuenta: ['Cambiar contraseña', verCuenta] };
 let turno = 0, anterior = '';
 
 async function pinta() {

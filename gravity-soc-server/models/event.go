@@ -17,12 +17,15 @@ type Destination struct {
 }
 
 type Process struct {
-	ID          int    `json:"id,omitempty"`
-	Name        string `json:"name,omitempty"`
-	CommandLine string `json:"command_line,omitempty"`
-	HashSHA256  string `json:"hash_sha256,omitempty"`
-	ProcessGuid string `json:"process_guid,omitempty"`
-	ParentImage string `json:"parent_image,omitempty"`
+	ID            int    `json:"id,omitempty"`
+	Name          string `json:"name,omitempty"`
+	CommandLine   string `json:"command_line,omitempty"`
+	HashSHA256    string `json:"hash_sha256,omitempty"`
+	ProcessGuid   string `json:"process_guid,omitempty"`
+	ParentImage   string `json:"parent_image,omitempty"`
+	ParentGuid    string `json:"parent_guid,omitempty"`
+	ParentCommand string `json:"parent_command,omitempty"`
+	Original      string `json:"original_name,omitempty"` // nombre con el que se compilo
 }
 
 type Payload struct {

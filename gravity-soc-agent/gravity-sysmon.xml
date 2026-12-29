@@ -62,26 +62,37 @@
     <!-- ID 2 -->
     <ProcessTerminate onmatch="include" />
     <!-- ID 5 -->
-    <DriverLoad onmatch="include" />
-    <!-- ID 6 -->
+    <!-- ID 6: solo interesan los que no llevan firma valida -->
+    <DriverLoad onmatch="exclude">
+      <SignatureStatus condition="is">Valid</SignatureStatus>
+    </DriverLoad>
     <ImageLoad onmatch="include" />
     <!-- ID 7 -->
     <RawAccessRead onmatch="include" />
     <!-- ID 9 -->
-    <ProcessAccess onmatch="include" />
-    <!-- ID 10 -->
+    <!-- ID 10: solo quien toca el proceso de las contrasenas -->
+    <ProcessAccess onmatch="include">
+      <TargetImage condition="end with">\lsass.exe</TargetImage>
+    </ProcessAccess>
     <FileCreateStreamHash onmatch="include" />
     <!-- ID 15 -->
     <PipeEvent onmatch="include" />
     <!-- IDs 17, 18 -->
-    <WmiEvent onmatch="include" />
-    <!-- IDs 19, 20, 21 -->
+    <!-- IDs 19, 20, 21: ordenes escondidas en WMI -->
+    <WmiEvent onmatch="include">
+      <Operation condition="is">Created</Operation>
+    </WmiEvent>
     <FileDelete onmatch="include" />
     <!-- IDs 23, 26 -->
     <ClipboardChange onmatch="include" />
     <!-- ID 24 -->
-    <ProcessTampering onmatch="include" />
-    <!-- ID 25 -->
+    <!-- ID 25: un programa cambiado por dentro -->
+    <ProcessTampering onmatch="exclude">
+      <Image condition="end with">\chrome.exe</Image>
+      <Image condition="end with">\msedge.exe</Image>
+      <Image condition="end with">\brave.exe</Image>
+      <Image condition="end with">\firefox.exe</Image>
+    </ProcessTampering>
     <FileBlockExecutable onmatch="include" />
     <!-- ID 27 -->
     <FileBlockShredding onmatch="include" />

@@ -45,7 +45,7 @@ func StartSysmonCollector(ctx context.Context, dataDir, hostname string, emitir 
 
 func wevtutil(ctx context.Context, desde uint64, n int, recientes bool) ([]byte, error) {
 	args := []string{"qe", canal, "/f:xml", "/c:" + strconv.Itoa(n), "/rd:" + strconv.FormatBool(recientes),
-		fmt.Sprintf("/q:*[System[(EventID=1 or EventID=3 or EventID=8 or EventID=11 or EventID=12 or EventID=13 or EventID=22) and (EventRecordID>%d)]]", desde)}
+		fmt.Sprintf("/q:*[System[(EventID=1 or EventID=3 or EventID=8 or EventID=11 or EventID=12 or EventID=13 or EventID=22 or EventID=6 or EventID=10 or EventID=19 or EventID=20 or EventID=21 or EventID=25) and (EventRecordID>%d)]]", desde)}
 	// En Unicode no se pierden las letras con acento ni la ñ
 	if out, err := exec.CommandContext(ctx, rutaWevtutil, append(args, "/uni:true")...).Output(); err == nil {
 		return out, nil

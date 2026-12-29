@@ -123,6 +123,18 @@ func (c *colector) esPropio(se SysmonEvent) bool {
 	return false
 }
 
+// sobra dice si un evento no aporta nada. Con otra configuracion de Sysmon, los
+// accesos entre procesos y los controladores firmados llegan a miles.
+func sobra(se SysmonEvent) bool {
+	switch se.System.EventID {
+	case 6:
+		return dato(se, "Signed") == "true" && dato(se, "SignatureStatus") == "Valid"
+	case 10:
+		return !strings.HasSuffix(strings.ToLower(dato(se, "TargetImage")), `\lsass.exe`)
+	}
+	return false
+}
+
 func dato(se SysmonEvent, nombre string) string {
 	for _, d := range se.EventData.Data {
 		if d.Name == nombre {
@@ -194,13 +206,13 @@ func (c *colector) entregar(leidos []SysmonEvent) error {
 	eventos := make([]models.Event, 0, len(leidos))
 	ultimo := c.ultimo
 	for _, se := range leidos {
-		if !c.esPropio(se) {
+		if !c.esPropio(se) && !sobra(se) {
 			eventos = append(eventos, convertir(se, c.hostname))
 		}
 		ultimo = max(ultimo, se.System.EventRecordID)
 	}
 	if len(eventos) == 0 {
-		// Solo ruido propio: escribir el punto de lectura causaria otro evento
+		// Solo ruido: escribir el punto de lectura causaria otro evento
 		c.propios += len(leidos)
 		c.ultimo = ultimo
 		return nil
@@ -272,6 +284,11 @@ func convertir(se SysmonEvent, hostname string) models.Event {
 		e.Process.CommandLine = d["CommandLine"]
 		e.Process.HashSHA256 = d["Hashes"]
 		e.Process.ParentImage = d["ParentImage"]
+		e.Process.ParentGuid = d["ParentProcessGuid"]
+		e.Process.ParentCommand = d["ParentCommandLine"]
+		if d["OriginalFileName"] != "-" {
+			e.Process.Original = d["OriginalFileName"]
+		}
 	case 3: // Network Connection
 		e.EventType = "network_connection"
 		e.Source.IP = d["SourceIp"]
@@ -286,6 +303,29 @@ func convertir(se SysmonEvent, hostname string) models.Event {
 		e.Severity = "high" // Remote thread injection is high-risk behavior
 		e.Process = models.Process{ID: numero(d["SourceProcessId"]), Name: d["SourceImage"], ProcessGuid: d["SourceProcessGuid"]}
 		e.RawMessage = "TargetImage=" + d["TargetImage"]
+	case 6: // Driver Load
+		e.EventType = "driver_load"
+		e.Severity = "high"
+		e.RawMessage = "ImageLoaded=" + d["ImageLoaded"] + " Signed=" + d["Signed"] + " SignatureStatus=" + d["SignatureStatus"] + " Signature=" + d["Signature"]
+	case 10: // Process Access
+		e.EventType = "process_access"
+		e.Severity = "high"
+		e.Process = models.Process{ID: numero(d["SourceProcessId"]), Name: d["SourceImage"], ProcessGuid: d["SourceProcessGUID"]}
+		e.Source.User = d["SourceUser"]
+		e.RawMessage = "TargetImage=" + d["TargetImage"] + " GrantedAccess=" + d["GrantedAccess"]
+	case 19, 20, 21: // WMI: filtro, consumidor y union
+		e.EventType = "wmi_persistence"
+		e.Severity = "high"
+		for _, n := range []string{"Operation", "Name", "Type", "Query", "Destination", "Consumer", "Filter"} {
+			if d[n] != "" {
+				e.RawMessage += n + "=" + d[n] + " "
+			}
+		}
+		e.RawMessage = strings.TrimSpace(e.RawMessage)
+	case 25: // Process Tampering
+		e.EventType = "process_tampering"
+		e.Severity = "high"
+		e.RawMessage = "Type=" + d["Type"]
 	case 11: // File Create
 		e.EventType = "file_creation"
 		e.RawMessage = "TargetFilename=" + d["TargetFilename"]

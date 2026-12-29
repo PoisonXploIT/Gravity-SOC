@@ -23,6 +23,9 @@ const ayuda = `Uso:
   gravity-server usuario contrasena NOMBRE    le pone una contrasena nueva
   gravity-server usuario borrar NOMBRE
   gravity-server usuario lista
+  gravity-server reglas                       que comportamientos se vigilan
+  gravity-server reglas medir                 que habrian encontrado en lo ya guardado; solo cuenta, no crea alertas
+  gravity-server reglas medir detalle         lo mismo, con las ordenes de cada programa
   gravity-server huella                       huella del certificado, para los agentes
   gravity-server instalar                     lo instala como servicio, para que arranque solo
   gravity-server desinstalar                  quita el servicio; pregunta si tambien los datos
@@ -71,6 +74,9 @@ func huella(out, errOut io.Writer) int {
 func comando(args []string, out, errOut io.Writer) int {
 	if len(args) == 1 && args[0] == "huella" {
 		return huella(out, errOut)
+	}
+	if len(args) >= 2 && args[0] == "reglas" && args[1] == "medir" && (len(args) == 2 || len(args) == 3 && args[2] == "detalle") {
+		return medirReglas(len(args) == 3, out, errOut)
 	}
 	usuario := len(args) >= 2 && args[0] == "usuario" && (args[1] == "lista" && len(args) == 2 ||
 		(args[1] == "crear" || args[1] == "contrasena" || args[1] == "borrar") && len(args) == 3)

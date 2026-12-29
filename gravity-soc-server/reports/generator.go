@@ -110,6 +110,13 @@ func hora(ts, formato string) string {
 	return ts
 }
 
+func queEs(a db.Alert) string {
+	if a.Title != "" {
+		return a.Title
+	}
+	return a.Domain
+}
+
 // Build crea en memoria el PDF de un dia
 func Build(dia time.Time) ([]byte, error) {
 	d, err := db.GetInforme(dia)
@@ -148,9 +155,9 @@ func Build(dia time.Time) ([]byte, error) {
 			if equipo == "" {
 				equipo = a.AgentID
 			}
-			filas = append(filas, []string{hora(a.Timestamp, "02/01 15:04"), a.Domain, equipo, a.Process[strings.LastIndexAny(a.Process, `\/`)+1:], numero(a.Hits), estados[a.Status]})
+			filas = append(filas, []string{hora(a.Timestamp, "02/01 15:04"), queEs(a), equipo, a.Process[strings.LastIndexAny(a.Process, `\/`)+1:], numero(a.Hits), estados[a.Status]})
 		}
-		h.tabla([]columna{{23, "Primera vez", "L"}, {61, "Dominio", "L"}, {32, "Equipo", "L"}, {32, "Programa", "L"}, {13, "Veces", "R"}, {25, "Estado", "R"}}, filas)
+		h.tabla([]columna{{23, "Primera vez", "L"}, {61, "Qué ha pasado", "L"}, {32, "Equipo", "L"}, {32, "Programa", "L"}, {13, "Veces", "R"}, {25, "Estado", "R"}}, filas)
 	}
 
 	h.titulo("Sensores")

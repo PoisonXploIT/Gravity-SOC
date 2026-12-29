@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -76,7 +77,7 @@ func SaveCorrelation(c CorrelationRecord, ventana time.Duration) (bool, error) {
 	var id int64
 	var fuentes string
 	err = tx.QueryRow(`SELECT id, sources FROM correlations
-		WHERE domain = ? AND agent_id = ? AND endpoint_host = ? AND endpoint_ip = ? AND process_name = ? AND last_seen >= ? AND timestamp <= ?
+		WHERE kind = 'dominio' AND domain = ? AND agent_id = ? AND endpoint_host = ? AND endpoint_ip = ? AND process_name = ? AND last_seen >= ? AND timestamp <= ?
 			AND status <> 'cerrada' -- si vuelve tras cerrarla, es una alerta nueva
 		ORDER BY id DESC LIMIT 1`,
 		c.Domain, c.AgentID, c.EndpointHost, c.EndpointIP, c.ProcessName, fecha(c.Timestamp.Add(-ventana)), fecha(c.Timestamp.Add(ventana))).Scan(&id, &fuentes)
@@ -121,6 +122,7 @@ type CorrelationMatch struct {
 	Process   string `json:"process"`
 	AgentID   string `json:"agent_id"`
 	EventType string `json:"event_type"`
+	Title     string `json:"title"` // que ha pasado, si no es un dominio
 }
 
 // RecentEvent es un evento tal como lo devuelve la API
@@ -168,7 +170,7 @@ func GetDailyStats() (StatsDaily, error) {
 // GetDailyCorrelations devuelve las amenazas vistas hoy, la mas reciente primero
 func GetDailyCorrelations(limit int) ([]CorrelationMatch, error) {
 	rows, err := DB.Query(`SELECT id, COALESCE(timestamp, ''), last_seen, hits, COALESCE(domain, ''), COALESCE(endpoint_host, ''),
-			COALESCE(endpoint_ip, ''), COALESCE(process_name, ''), COALESCE(agent_id, ''), 'consolidated_alert'
+			COALESCE(endpoint_ip, ''), COALESCE(process_name, ''), COALESCE(agent_id, ''), 'consolidated_alert', title
 		FROM correlations WHERE last_seen >= ? ORDER BY last_seen DESC, id DESC LIMIT ?`,
 		fecha(inicioDelDia(time.Now())), limit)
 	if err != nil {
@@ -179,7 +181,7 @@ func GetDailyCorrelations(limit int) ([]CorrelationMatch, error) {
 	matches := []CorrelationMatch{}
 	for rows.Next() {
 		var m CorrelationMatch
-		if err := rows.Scan(&m.ID, &m.Timestamp, &m.LastSeen, &m.Hits, &m.Domain, &m.Host, &m.IP, &m.Process, &m.AgentID, &m.EventType); err != nil {
+		if err := rows.Scan(&m.ID, &m.Timestamp, &m.LastSeen, &m.Hits, &m.Domain, &m.Host, &m.IP, &m.Process, &m.AgentID, &m.EventType, &m.Title); err != nil {
 			return nil, err
 		}
 		matches = append(matches, m)
@@ -262,4 +264,26 @@ func GetAgents() ([]Agent, error) {
 		agentes = append(agentes, a)
 	}
 	return agentes, rows.Err()
+}
+
+// OpenReadOnly abre una base de datos sin cambiar nada en ella, ni siquiera
+// para ponerla al dia
+func OpenReadOnly(filepath string) error {
+	uri := strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23", `\`, "/").Replace(filepath)
+	if len(uri) > 1 && uri[1] == ':' { // C:/...
+		uri = "///" + uri
+	}
+	var err error
+	if DB, err = sql.Open("sqlite", "file:"+uri+"?mode=ro&_pragma=busy_timeout(5000)"); err != nil {
+		return err
+	}
+	DB.SetMaxOpenConns(1)
+	var version int
+	if err := DB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version < 6 {
+		return errors.New("esa base de datos es de una version anterior: arranca antes el servidor con ella")
+	}
+	return nil
 }

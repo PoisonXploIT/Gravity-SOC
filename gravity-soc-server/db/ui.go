@@ -25,6 +25,10 @@ type Alert struct {
 	Status      string   `json:"status"`
 	Sources     []string `json:"sources"` // listas o sensores que la marcan
 	Past        bool     `json:"past"`    // encontrada al revisar eventos anteriores
+	Kind        string   `json:"kind"`    // "dominio" o "programa"
+	Severity    string   `json:"severity"`
+	Signature   string   `json:"-"`
+	Detail      string   `json:"-"` // el caso, en JSON
 }
 
 // Note es un cambio de estado o un comentario de una alerta
@@ -55,7 +59,8 @@ func filtroTexto(q string, columnas ...string) (string, []any) {
 
 func consultaAlertas(condicion string, args ...any) ([]Alert, error) {
 	rows, err := DB.Query(`SELECT id, COALESCE(timestamp, ''), last_seen, hits, COALESCE(domain, ''), COALESCE(endpoint_host, ''),
-			COALESCE(endpoint_ip, ''), COALESCE(process_name, ''), COALESCE(process_guid, ''), COALESCE(agent_id, ''), status, sources, past
+			COALESCE(endpoint_ip, ''), COALESCE(process_name, ''), COALESCE(process_guid, ''), COALESCE(agent_id, ''), status, sources, past,
+			kind, title, severity, signature, detail
 		FROM correlations `+condicion, args...)
 	if err != nil {
 		return nil, err
@@ -66,7 +71,7 @@ func consultaAlertas(condicion string, args ...any) ([]Alert, error) {
 		var a Alert
 		var fuentes string
 		if err := rows.Scan(&a.ID, &a.Timestamp, &a.LastSeen, &a.Hits, &a.Domain, &a.Host, &a.IP, &a.Process, &a.ProcessGUID,
-			&a.AgentID, &a.Status, &fuentes, &a.Past); err != nil {
+			&a.AgentID, &a.Status, &fuentes, &a.Past, &a.Kind, &a.Title, &a.Severity, &a.Signature, &a.Detail); err != nil {
 			return nil, err
 		}
 		a.Sources = leeFuentes(fuentes)
@@ -86,7 +91,7 @@ func ListAlerts(estado, q string, limite, desde int) ([]Alert, int, error) {
 		cond, args = "status = ?", append(args, estado)
 	}
 	if q != "" {
-		f, a := filtroTexto(q, "domain", "endpoint_host", "endpoint_ip", "process_name", "agent_id")
+		f, a := filtroTexto(q, "domain", "title", "endpoint_host", "endpoint_ip", "process_name", "agent_id")
 		cond, args = cond+" AND "+f, append(args, a...)
 	}
 	var total int

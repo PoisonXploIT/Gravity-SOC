@@ -26,8 +26,8 @@ Centro de Operaciones de Seguridad (SOC) distribuido, ligero y asimetrico.
      ==================        ==================
      - Sysmon EventLog         - DNS log tailer
      - wevtutil polling        - Unbound / DNS-spy
-     - EventIDs 1,3,8,11,      - Regex IPv4 + IPv6
-       12,13,22                - Alertas DNS
+     - EventIDs 1,3,6,8,       - Regex IPv4 + IPv6
+       10-13,19-22,25          - Alertas DNS
      - Checkpoint atomico      - Backoff exponencial
      - API key auth            - API key auth
               |                       |
@@ -44,7 +44,7 @@ Centro de Operaciones de Seguridad (SOC) distribuido, ligero y asimetrico.
 | Rol | Descripcion |
 |-----|-------------|
 | Sensor de host | Lee eventos de Sysmon via `wevtutil` (sin CGO) |
-| EventIDs cubiertos | 1 (process create), 3 (network), 8 (remote thread), 11 (file), 12/13 (registry), 22 (DNS) |
+| EventIDs cubiertos | 1 (process create), 3 (network), 6 (drivers sin firma), 8 (remote thread), 10 (acceso a lsass), 11 (file), 12/13 (registry), 19-21 (WMI), 22 (DNS), 25 (tampering) |
 | Normalizacion | UTF-16 a UTF-8 (conserva acentos), dominios en lowercase |
 | Checkpoint | `gravity-datos/sysmon.checkpoint`; solo avanza cuando los eventos estan en disco. Lee por lotes, sin saltos en rafagas, y detecta si vacian el registro |
 | Envio | Cola en disco + HTTP POST con backoff exponencial (1s a 30s), API key header |
@@ -75,7 +75,7 @@ Centro de Operaciones de Seguridad (SOC) distribuido, ligero y asimetrico.
 
 ## Correlacion de eventos
 
-Una alerta puede venir de las listas, de un sensor de red o de los dos:
+Una alerta puede venir de las listas, de un sensor de red, de los dos, o de lo que hace un programa:
 
 ### 1. Listas de dominios maliciosos
 
@@ -90,7 +90,7 @@ El servidor descarga varias listas y compara con ellas cada consulta DNS y cada 
 - **Privacidad**: solo se descargan. La comparacion se hace en el servidor.
 - **Repaso**: cuando una lista cambia, se revisan los eventos de los ultimos 7 dias. Muchos dominios se publican horas despues de empezar a usarse.
 - **Si una fuente falla**, se sigue con la ultima copia, que se guarda en `gravity-listas/`. Una descarga vacia o recortada se descarta. A las 48 h sin exito, la interfaz lo avisa.
-- **Tus dominios**: en la pantalla Listas puedes permitir uno que da falsas alarmas o vigilar otro. Lo tuyo manda sobre las listas.
+- **Tus dominios**: en la pantalla Deteccion puedes permitir uno que da falsas alarmas o vigilar otro. Lo tuyo manda sobre las listas.
 - **Mas listas**: `GRAVITY_LISTAS_EXTRA="nombre=https://direccion;otra=https://direccion"`, con un dominio por linea, formato hosts o adblock. Sirve, por ejemplo, para ThreatFox con tu clave gratuita de abuse.ch.
 
 Phishing.Database no se incluye porque marca `bit.ly`, `sites.google.com` o `amazon.ie`.
@@ -110,7 +110,19 @@ Phishing.Database no se incluye porque marca `bit.ly`, `sites.google.com` o `ama
    -> La primera vez se envia el webhook, si esta configurado
 ```
 
-### 3. Historico (SQL)
+### 3. Comportamiento de los programas
+
+Con el agente de Windows, el servidor busca 67 senales en lo que hacen los programas: un documento que abre una consola, una orden de PowerShell escondida, un programa que se hace pasar por otro de Windows, robo de contrasenas, borrado de copias de seguridad, ficheros que se cifran en masa, alguien que intenta parar Sysmon o Gravity... La lista completa, con su tecnica de [MITRE ATT&CK](https://attack.mitre.org), esta en la pantalla Deteccion y en `gravity-server reglas`.
+
+- **Suma indicios.** Cada senal pesa unos puntos y se juntan las de una misma cadena de programas durante 30 minutos. Desde 60 puntos hay alerta media; desde 100, alta; desde 150, critica. Las medias se ven en la interfaz, pero no se mandan al webhook.
+- **Descifra** las ordenes de PowerShell en base64, tambien si una lleva otra dentro, y ensena lo que hacen.
+- **Cuenta la historia**: quien abrio a quien, que hizo despues y por que preocupa.
+- **Aprende de ti**: «Es normal, no avisar mas» calla esa tarea por esos indicios, aunque cambien sus fechas o numeros. Si hace algo mas, o si el programa cambia y esta en una carpeta donde escribe cualquiera, vuelve a avisar.
+- **Se puede medir antes**: `gravity-server reglas medir` pasa las reglas por lo ya guardado y dice cuanto habrian avisado, sin crear alertas.
+
+**Gravity avisa, no bloquea.** Complementa al antivirus y al cortafuegos, no los sustituye. Solo ve lo que Sysmon registra: `gravity-sysmon.xml` activa lo necesario para todas las senales. Un ataque nuevo que no se parezca a nada conocido puede pasar sin aviso.
+
+### 4. Historico (SQL)
 
 La tabla `correlations` guarda todas las alertas consolidadas con:
 - Timestamp
@@ -207,7 +219,7 @@ Despues, abre `https://ip-del-servidor:8443`. Con el certificado que crea Gravit
 - **Resumen**: que ha pasado en cada sensor y, en rayado, cuando no habia nadie mirando.
 - **Alertas**: que equipo, que programa y que ocurrio alrededor. Se marcan en curso, cerradas o falso positivo, con notas. Si una amenaza cerrada vuelve, abre otra alerta.
 - **Eventos**: busqueda por sensor, tipo, gravedad, fecha o texto, y exportacion a CSV.
-- **Listas**: estado de cada lista de dominios maliciosos y tus dominios permitidos o vigilados.
+- **Deteccion**: estado de cada lista de dominios maliciosos, tus dominios permitidos o vigilados, los comportamientos que se buscan y lo que has dado por normal.
 - **Informes**: un PDF por dia, y cuanto ocupa y cuanto dura lo guardado.
 - **Sensores**: alta de equipos con los datos listos para copiar, y anulacion de claves.
 
@@ -328,6 +340,8 @@ Tras un corte de luz puede repetirse el ultimo segundo de envios. La correlacion
 | `GRAVITY_DB_MAX_MB` | segun el modo | Tope de la base de datos en MB. `0`, sin tope |
 | `GRAVITY_WEBHOOK_URL` | (vacio) | Webhook para alertas |
 | `GRAVITY_LISTAS` | (vacio) | `off` quita las listas de serie |
+| `GRAVITY_REGLAS` | (vacio) | `off` apaga las reglas sobre programas |
+| `GRAVITY_SENSIBILIDAD` | `normal` | `alta` avisa desde 40 puntos en vez de 60 |
 | `GRAVITY_LISTAS_EXTRA` | (vacio) | Listas de mas: `nombre=https://...;otra=https://...` |
 | `GRAVITY_TLS_DIR` | `gravity-tls`, junto a la base de datos | Donde se guarda el certificado que crea Gravity |
 | `GRAVITY_TLS_NAMES` | (vacio) | Nombres o IP de mas para ese certificado, separados por comas. Solo al crearlo |

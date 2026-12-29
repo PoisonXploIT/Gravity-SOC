@@ -402,3 +402,66 @@ func TestInformesDeCadaDia(t *testing.T) {
 	n.quiero(401, "GET", "/api/v1/ui/informes", "")
 	n.quiero(401, "GET", "/api/v1/ui/informes/"+r.Dias[0].Dia, "")
 }
+
+func TestUnProgramaSospechoso(t *testing.T) {
+	n, _ := dentro(t)
+	if err := correlator.UseRules("", ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { correlator.UseRules("off", "") })
+	orden := func(guid, orden string) {
+		mete(t, n.h, models.Event{Timestamp: time.Now().UTC(), AgentID: "pc", OS: "windows", EventType: "process_creation", Severity: "info", Source: models.Source{Hostname: "PC"},
+			Process: models.Process{Name: `C:\Windows\System32\cmd.exe`, ProcessGuid: guid, CommandLine: orden, ParentImage: `C:\Program Files\Office\WINWORD.EXE`}})
+	}
+	orden("{1}", "cmd /c copiar 1")
+	var l struct {
+		Total   int
+		Alertas []db.Alert
+	}
+	lee(t, n.quiero(200, "GET", "/api/v1/ui/alertas?estado=abiertas", ""), &l)
+	if l.Total != 1 || l.Alertas[0].Kind != "programa" || l.Alertas[0].Severity != "alta" || l.Alertas[0].Title == "" {
+		t.Fatalf("alertas: %+v", l)
+	}
+	id := fmt.Sprint(l.Alertas[0].ID)
+	var d struct {
+		Caso    struct{ Cadena []string }
+		Eventos []db.RecentEvent
+	}
+	lee(t, n.quiero(200, "GET", "/api/v1/ui/alertas/"+id, ""), &d)
+	if len(d.Caso.Cadena) != 2 || d.Caso.Cadena[0] != "WINWORD.EXE" || len(d.Eventos) != 1 {
+		t.Errorf("detalle: %+v", d)
+	}
+	// Repetido, suma a la misma. Dado por normal, se calla; otra orden, no
+	orden("{2}", "cmd /c copiar 2")
+	lee(t, n.quiero(200, "GET", "/api/v1/ui/alertas?estado=abiertas", ""), &l)
+	if l.Total != 1 || l.Alertas[0].Hits != 2 {
+		t.Errorf("la misma tarea crea otra alerta: %+v", l)
+	}
+	n.quiero(200, "POST", "/api/v1/ui/excepciones", `{"alerta":`+id+`,"nota":"es la copia diaria"}`)
+	orden("{3}", "cmd /c copiar 3")
+	lee(t, n.quiero(200, "GET", "/api/v1/ui/alertas?estado=abiertas", ""), &l)
+	if l.Total != 0 {
+		t.Errorf("sigue avisando: %+v", l)
+	}
+	orden("{4}", "cmd /c borrar todo")
+	lee(t, n.quiero(200, "GET", "/api/v1/ui/alertas?estado=abiertas", ""), &l)
+	if l.Total != 1 {
+		t.Errorf("otra orden se cuela por la excepcion: %+v", l)
+	}
+	var r struct {
+		Umbral      int
+		Reglas      []struct{ ID string }
+		Excepciones []db.Exception
+	}
+	lee(t, n.quiero(200, "GET", "/api/v1/ui/reglas", ""), &r)
+	if r.Umbral != 60 || len(r.Reglas) < 50 || len(r.Excepciones) != 1 || r.Excepciones[0].Note == "" {
+		t.Errorf("reglas: umbral %d, %d reglas, %+v", r.Umbral, len(r.Reglas), r.Excepciones)
+	}
+	n.quiero(204, "DELETE", fmt.Sprintf("/api/v1/ui/excepciones/%d", r.Excepciones[0].ID), "")
+	n.quiero(404, "DELETE", fmt.Sprintf("/api/v1/ui/excepciones/%d", r.Excepciones[0].ID), "")
+	n.quiero(404, "POST", "/api/v1/ui/excepciones", `{"alerta":999}`)
+	n.quiero(200, "GET", "/api/v1/ui/informes/"+time.Now().Format("2006-01-02"), "")
+	if err := correlator.UseRules("", "mucha"); err == nil {
+		t.Error("acepta una sensibilidad que no existe")
+	}
+}

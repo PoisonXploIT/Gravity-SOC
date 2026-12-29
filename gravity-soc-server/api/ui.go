@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -35,6 +36,9 @@ func (s *servidor) rutasUI(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/ui/claves/{nombre}", conSesion(anulaClave))
 	mux.HandleFunc("GET /api/v1/ui/listas", conSesion(s.verListas))
 	mux.HandleFunc("POST /api/v1/ui/listas/actualizar", conSesion(s.actualizaListas))
+	mux.HandleFunc("GET /api/v1/ui/reglas", conSesion(verReglas))
+	mux.HandleFunc("POST /api/v1/ui/excepciones", conSesion(ponExcepcion))
+	mux.HandleFunc("DELETE /api/v1/ui/excepciones/{id}", conSesion(quitaExcepcion))
 	mux.HandleFunc("POST /api/v1/ui/dominios", conSesion(ponDominio))
 	mux.HandleFunc("DELETE /api/v1/ui/dominios/{dominio}", conSesion(quitaDominio))
 }
@@ -124,7 +128,11 @@ func alerta(w http.ResponseWriter, r *http.Request, _ string) {
 		falla(w, err)
 		return
 	}
-	enviaJSON(w, map[string]any{"alerta": a, "notas": notas, "eventos": ev})
+	caso := json.RawMessage(a.Detail)
+	if len(caso) == 0 {
+		caso = json.RawMessage("null")
+	}
+	enviaJSON(w, map[string]any{"alerta": a, "notas": notas, "eventos": ev, "caso": caso})
 }
 
 func cambiaAlerta(w http.ResponseWriter, r *http.Request, usuario string) {

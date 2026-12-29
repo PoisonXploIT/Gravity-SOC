@@ -123,6 +123,25 @@ textarea { min-height: 84px; resize: vertical; }
 .recuento .barra { grid-column: 1 / -1; height: 6px; }
 .recuento .barra rect { fill: var(--serie); }
 
+/* alertas de programas */
+.suceso { font-weight: 600; font-size: 1.0625rem; overflow-wrap: anywhere; }
+.marcas { display: inline-flex; flex-wrap: wrap; gap: 6px; justify-content: end; }
+.detalle > div > .marcas { justify-content: start; }
+.cadena { display: flex; flex-wrap: wrap; gap: 6px 0; margin: 14px 0 4px; }
+.cadena li { font-family: "Atkinson Mono", monospace; font-size: .9375rem; background: var(--hundido); border: 1px solid var(--linea); border-radius: 4px; padding: 3px 9px; }
+.cadena li + li { margin-left: 26px; position: relative; }
+.cadena li + li::after { content: ""; position: absolute; left: -19px; top: 50%; width: 9px; height: 9px; margin-top: -5px; border: solid var(--tinta2); border-width: 2px 2px 0 0; transform: rotate(45deg); }
+.indicios li { padding: 12px 0; border-bottom: 1px solid var(--linea); display: grid; gap: 3px; max-width: 74ch; }
+.fila-indicio { display: flex; justify-content: space-between; gap: 16px; }
+.bloque { margin-top: 40px; display: grid; gap: 14px; }
+.bloque > h2:not(:first-child) { margin-top: 18px; }
+.grupo { background: var(--hoja); border: 1px solid var(--linea); border-radius: 6px; padding: 0 18px; }
+.grupo summary { cursor: pointer; padding: 12px 0; }
+.grupo li:last-child { border-bottom: 0; }
+
+.detalle pre.secreto { margin-top: 12px; }
+.indicios + p { margin-top: 12px; }
+
 /* informes */
 .informes li { display: flex; align-items: center; justify-content: space-between; gap: 6px 16px; padding: 12px 4px; border-bottom: 1px solid var(--linea); }
 .informes .boton { flex: none; }
@@ -204,5 +223,6 @@ pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: .9375rem/
   td[data-t]::before { content: attr(data-t) " "; color: var(--tinta2); }
   td.ancho, tr.ficha > td { flex: 1 0 100%; min-width: 0; }
 }
+@media (max-width: 430px) { nav a { font-size: .8125rem; padding: 9px 3px 8px; } .cuenta { min-width: 1.2rem; padding: 0 4px; } }
 @media (min-width: 901px) { .solo-movil { display: none; } }
 @media (prefers-reduced-motion: no-preference) { button, .boton { transition: border-color .12s, color .12s; } }
