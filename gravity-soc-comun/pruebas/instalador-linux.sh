@@ -12,6 +12,7 @@ es() { [ "$2" = "$3" ]; va "$1${4:+ ($2)}" $?; }
 corre() { "$@" > "$T/s" 2>&1; }
 limpio() { ! ls /etc/gravity-soc /var/lib/gravity-soc $S $A /etc/systemd/system/gravity-* > /dev/null 2>&1 && ! getent passwd gravity-servidor gravity-agente > /dev/null && ! getent group gravity-servidor gravity-agente > /dev/null; }
 limpio || { echo "Aqui ya hay algo de Gravity"; exit 2; }
+cp ./gravity-server $S; GRAVITY_PORT=127.0.0.1:18999 GRAVITY_LISTAS=off GRAVITY_DB_PATH=$T/suelta.db timeout 3 $S > "$T/s" 2>&1; grep -q '18999' "$T/s"; va "copiado a mano en su sitio, sin instalar, tambien arranca" $?; rm -f $S
 
 echo "== Lo que no debe instalarse"
 corre ./gravity-server instalar --si --modo enpresa; es "un modo mal escrito" $? 1

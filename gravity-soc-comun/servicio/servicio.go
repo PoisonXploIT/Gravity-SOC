@@ -93,10 +93,20 @@ func (s Servicio) SoyElInstalado() bool {
 	return err1 == nil && err2 == nil && os.SameFile(a, b)
 }
 
+// usaLaInstalada dice si hay que usar la configuracion del servicio. Estar en su
+// sitio no basta: tambien puede ser una imagen de Docker o una copia a mano.
+func (s Servicio) usaLaInstalada() bool {
+	if os.Getenv("GRAVITY_CONFIG") != "" || !s.SoyElInstalado() {
+		return false
+	}
+	_, err := os.Stat(s.Rutas().Config)
+	return !errors.Is(err, os.ErrNotExist) || s.Instalado()
+}
+
 // CargarConfig lee la configuracion que toque. El programa instalado usa
 // siempre la suya, y sus ordenes de consola tambien.
 func (s Servicio) CargarConfig() error {
-	if os.Getenv("GRAVITY_CONFIG") == "" && s.SoyElInstalado() {
+	if s.usaLaInstalada() {
 		err := config.Cargar(s.Rutas().Config)
 		if errors.Is(err, os.ErrPermission) {
 			return ErrSinPermiso

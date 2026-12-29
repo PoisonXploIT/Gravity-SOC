@@ -450,21 +450,35 @@ func (s Servicio) Arrancar() error {
 	return nil
 }
 
-// Parar lo detiene y espera a que termine
+// Parar lo detiene y espera a que termine. Windows da el servicio por parado un
+// poco antes de que se cierre su proceso, y hasta entonces no suelta el fichero.
 func (s Servicio) Parar() error {
 	x, err := s.abre(windows.SERVICE_STOP | windows.SERVICE_QUERY_STATUS)
 	if err != nil {
 		return err
 	}
 	defer x.Close()
+	var proceso windows.Handle
+	if q, err := x.Query(); err == nil && q.ProcessId != 0 {
+		if h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, q.ProcessId); err == nil {
+			proceso = h
+			defer windows.CloseHandle(h)
+		}
+	}
 	if _, err := x.Control(svc.Stop); err != nil && !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE) {
 		return err
 	}
 	ok, err := s.espera(svc.Stopped, 30*time.Second)
-	if err == nil && !ok {
-		err = errors.New("el servicio no se ha parado en 30 segundos")
+	if err != nil {
+		return err
 	}
-	return err
+	if !ok {
+		return errors.New("el servicio no se ha parado en 30 segundos")
+	}
+	if proceso != 0 {
+		windows.WaitForSingleObject(proceso, 15000)
+	}
+	return nil
 }
 
 // Desinstalar quita el servicio y el programa. Los datos y la configuracion,
@@ -496,7 +510,7 @@ func (s Servicio) Desinstalar(borrarDatos bool) error {
 	if e := registry.DeleteKey(registry.LOCAL_MACHINE, claveDesinstalar+s.nombre()); e != nil && !errors.Is(e, registry.ErrNotExist) {
 		err = errors.Join(err, e)
 	}
-	err = errors.Join(err, quitaPrograma(r.Programa))
+	err = errors.Join(err, quitaPrograma(r.Programa, s.SoyElInstalado()))
 	if borrarDatos {
 		err = errors.Join(err, quita(r.Config), os.RemoveAll(r.Datos))
 		os.Remove(raiz()) // solo si queda vacia: puede estar el otro programa
@@ -506,8 +520,13 @@ func (s Servicio) Desinstalar(borrarDatos bool) error {
 
 // quitaPrograma borra el ejecutable y su carpeta. Un programa no puede borrarse
 // a si mismo mientras corre: entonces lo hace Windows en el proximo encendido.
-func quitaPrograma(ruta string) error {
+func quitaPrograma(ruta string, soyYo bool) error {
 	err := quita(ruta)
+	// Un antivirus puede retenerlo unos segundos
+	for i := 0; err != nil && !soyYo && i < 50; i++ {
+		time.Sleep(200 * time.Millisecond)
+		err = quita(ruta)
+	}
 	if err != nil {
 		for _, x := range []string{ruta, filepath.Dir(ruta)} {
 			p, e := windows.UTF16PtrFromString(x)
