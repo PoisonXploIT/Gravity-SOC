@@ -256,9 +256,9 @@ func (s *servidor) sensores(w http.ResponseWriter, _ *http.Request, _ string) {
 	}
 	lectores := []map[string]string{}
 	for _, k := range claves { // primero las activas
-		if k.Role == db.RoleReader {
+		if k.Role != db.RoleAgent {
 			if k.RevokedAt == "" {
-				lectores = append(lectores, map[string]string{"name": k.Name, "created_at": k.CreatedAt, "last_used": k.LastUsed})
+				lectores = append(lectores, map[string]string{"name": k.Name, "role": string(k.Role), "created_at": k.CreatedAt, "last_used": k.LastUsed})
 			}
 			continue
 		}

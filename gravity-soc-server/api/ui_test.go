@@ -303,15 +303,17 @@ func TestLaPaginaNoEjecutaNadaAjeno(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "Gravity SOC") || !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "unsafe") {
 		t.Errorf("HTTP %d, CSP %q", w.Code, csp)
 	}
-	for _, f := range []string{"app.js", "estilo.css", "letra.woff2", "letra-mono.woff2", "icono.svg", "tema.js"} {
+	for _, f := range []string{"app.js", "estilo.css", "letra.woff2", "letra-mono.woff2", "icono.svg", "tema.js", "guia.js"} {
 		if w := pide(h, "GET", "/"+f, "", ""); w.Code != 200 || w.Body.Len() == 0 {
 			t.Errorf("%s: HTTP %d", f, w.Code)
 		}
 	}
-	js := pide(h, "GET", "/app.js", "", "").Body.String()
-	for _, mal := range []string{".innerHTML", "insertAdjacentHTML", "document.write", "eval("} {
-		if strings.Contains(js, mal) {
-			t.Errorf("app.js usa %s", mal)
+	for _, f := range []string{"/app.js", "/guia.js"} {
+		js := pide(h, "GET", f, "", "").Body.String()
+		for _, mal := range []string{".innerHTML", "insertAdjacentHTML", "document.write", "eval("} {
+			if strings.Contains(js, mal) {
+				t.Errorf("%s usa %s", f, mal)
+			}
 		}
 	}
 	if w := pide(h, "POST", "/", "", ""); w.Code != 405 {
@@ -463,5 +465,72 @@ func TestUnProgramaSospechoso(t *testing.T) {
 	n.quiero(200, "GET", "/api/v1/ui/informes/"+time.Now().Format("2006-01-02"), "")
 	if err := correlator.UseRules("", "mucha"); err == nil {
 		t.Error("acepta una sensibilidad que no existe")
+	}
+}
+
+func TestAvisosDeEscritorio(t *testing.T) {
+	n, _ := dentro(t)
+	pide := func(clave, ruta string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", ruta, nil)
+		r.Header.Set("X-API-Key", clave)
+		w := httptest.NewRecorder()
+		n.h.ServeHTTP(w, r)
+		return w
+	}
+	var k struct{ Clave string }
+	if err := json.Unmarshal(n.quiero(200, "POST", "/api/v1/ui/claves", `{"nombre":"avisos-pc","tipo":"avisos"}`).Body.Bytes(), &k); err != nil {
+		t.Fatal(err)
+	}
+	// Esa clave no sirve para nada mas, y las otras no sirven para esto
+	for _, r := range []string{"/api/v1/stats", "/api/v1/events/recent", "/api/v1/correlations"} {
+		if w := pide(k.Clave, r); w.Code != 403 {
+			t.Errorf("%s con una clave de avisos: HTTP %d", r, w.Code)
+		}
+	}
+	lector, err := db.CreateKey("panel", db.RoleReader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := pide(lector, "/api/v1/avisos"); w.Code != 403 {
+		t.Errorf("avisos con otra clave: HTTP %d", w.Code)
+	}
+	if w := pide("", "/api/v1/avisos"); w.Code != 401 {
+		t.Errorf("avisos sin clave: HTTP %d", w.Code)
+	}
+
+	id, _, err := db.SaveProgramAlert(db.ProgramAlert{First: time.Now(), Last: time.Now(), Title: "Algo raro", Severity: "critica", AgentID: "pc", Host: "PC", Process: `C:\x.exe`, Detail: `{"orden":"secreto"}`}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := pide(k.Clave, "/api/v1/avisos")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"titulo":"Algo raro"`) || !strings.Contains(w.Body.String(), `"total":1`) {
+		t.Errorf("no cuenta la alerta: %d %s", w.Code, w.Body)
+	}
+	if strings.Contains(w.Body.String(), "secreto") {
+		t.Error("los avisos no deben llevar el detalle")
+	}
+	n.quiero(204, "POST", fmt.Sprintf("/api/v1/ui/alertas/%d", id), `{"estado":"en_curso","nota":""}`)
+	if w := pide(k.Clave, "/api/v1/avisos"); !strings.Contains(w.Body.String(), `"alertas":[]`) {
+		t.Errorf("sigue avisando de una alerta revisada: %s", w.Body)
+	}
+}
+
+func TestLoDelicadoNoEsGraveDePorSi(t *testing.T) {
+	h := prepara(t)
+	clave, err := db.CreateKey("pc", db.RoleAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tipo := range []string{"process_access", "dns_alert"} {
+		r := httptest.NewRequest("POST", "/api/v1/events", strings.NewReader(`{"event_type":"`+tipo+`","severity":"high","os":"windows"}`))
+		r.Header.Set("X-API-Key", clave)
+		w := httptest.NewRecorder()
+		if h.ServeHTTP(w, r); w.Code != 202 {
+			t.Fatalf("HTTP %d", w.Code)
+		}
+	}
+	d, err := db.GetInforme(time.Now())
+	if err != nil || d.Total != 2 || d.Severe != 1 {
+		t.Errorf("total %d, graves %d, error %v", d.Total, d.Severe, err)
 	}
 }

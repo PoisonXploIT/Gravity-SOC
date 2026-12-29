@@ -15,6 +15,15 @@ EL SERVIDOR ESTÁ EN OTRO EQUIPO
   1. En Gravity, entra en Sensores, da de alta este equipo y copia los datos.
   2. Aquí, doble clic en INSTALAR SOLO EL AGENTE.cmd y pega esos datos.
 
+QUE TE AVISE CON EL NAVEGADOR CERRADO
+  1. En Gravity, entra en Sensores y crea una clave de tipo «Avisos en mi PC».
+     Pulsa Copiar.
+  2. Doble clic en gravity-avisos.exe. Lee lo copiado y comprueba la conexión.
+  Pone «Gravity SOC» en el escritorio, un icono junto al reloj y arranca solo al
+  iniciar sesión. Con una alerta alta o crítica saca una ventana con sonido y la
+  repite cada 5 minutos hasta que la revisas. No necesita administrador.
+  Para quitarlo: clic derecho en el icono, «Quitar los avisos de este equipo».
+
 QUÉ CAMBIA EN EL EQUIPO
   - Dos servicios que arrancan solos: GravityServidor y GravityAgente. Cada uno
     corre con una cuenta propia, sin permisos de administrador.
@@ -25,7 +34,8 @@ QUÉ CAMBIA EN EL EQUIPO
     puerto en redes privadas y de dominio, nunca en las públicas.
 
 ACTUALIZAR
-  Extrae la versión nueva y abre su INSTALAR.cmd. Conserva datos y configuración.
+  Extrae la versión nueva y abre el mismo instalador que usaste. Conserva los
+  datos y la configuración. Si usas los avisos, abre también gravity-avisos.exe.
 
 QUITARLO
   DESINSTALAR.cmd, o desde Configuración > Aplicaciones instaladas.

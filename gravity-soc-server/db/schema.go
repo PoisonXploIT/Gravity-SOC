@@ -180,6 +180,25 @@ var migraciones = []string{
 		user TEXT NOT NULL,
 		created_at TEXT NOT NULL
 	);`,
+
+	// 8: los agentes marcaban como grave todo un tipo de evento, aunque fuera
+	// lo normal. Lo grave lo deciden las reglas, que crean alertas. Y claves
+	// nuevas que solo sirven para los avisos.
+	`CREATE TABLE api_keys_2 (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL,
+		role TEXT NOT NULL CHECK (role IN ('agente', 'lectura', 'avisos')),
+		hash TEXT NOT NULL UNIQUE,
+		created_at TEXT NOT NULL,
+		last_used TEXT NOT NULL DEFAULT '',
+		revoked_at TEXT NOT NULL DEFAULT ''
+	);
+	INSERT INTO api_keys_2 SELECT id, name, role, hash, created_at, last_used, revoked_at FROM api_keys;
+	DROP TABLE api_keys;
+	ALTER TABLE api_keys_2 RENAME TO api_keys;
+	CREATE UNIQUE INDEX idx_key_activa ON api_keys(name) WHERE revoked_at = '';
+	UPDATE events SET severity = 'medium' WHERE severity = 'high' AND event_type IN ('create_remote_thread', 'driver_load', 'process_access', 'process_tampering', 'wmi_persistence');
+	UPDATE activity SET severe = 0 WHERE severe > 0 AND event_type IN ('create_remote_thread', 'driver_load', 'process_access', 'process_tampering', 'wmi_persistence');`,
 }
 
 // migrar lleva la base de datos a la ultima version sin perder datos. Cada

@@ -36,7 +36,8 @@ func GenerateDailyReport() (string, error) {
 var tipos = map[string]string{
 	"network_dns": "Consultas DNS", "dns_alert": "Alertas de sensores DNS", "process_creation": "Programas iniciados",
 	"network_connection": "Conexiones de red", "create_remote_thread": "Hilos en otro proceso", "file_creation": "Ficheros creados",
-	"registry_event": "Cambios en el registro",
+	"registry_event": "Cambios en el registro", "process_access": "Un programa abre otro que ya funciona", "process_tampering": "Programas alterados en memoria",
+	"driver_load": "Controladores cargados", "wmi_persistence": "Órdenes guardadas en WMI",
 }
 
 const maxNuevos = 40
@@ -176,8 +177,13 @@ func Build(dia time.Time) ([]byte, error) {
 		}
 		filas = append(filas, []string{n, numero(t.Total)})
 	}
-	filas = append(filas, []string{"Total", numero(d.Total)}, []string{"De ellos, de gravedad alta o crítica", numero(d.Severe)})
+	filas = append(filas, []string{"Total", numero(d.Total)})
 	h.tabla([]columna{{140, "Tipo", "L"}, {46, "Eventos", "R"}}, filas)
+	h.Ln(2)
+	h.texto("Es lo que ha pasado, no una lista de problemas. Lo sospechoso sale arriba, en Alertas.")
+	if d.Severe > 0 {
+		h.texto("Un sensor de red ha marcado como graves " + numero(d.Severe) + " de estos eventos.")
+	}
 
 	if len(d.Programs) > 0 {
 		h.titulo("Programas que más veces se han iniciado")

@@ -45,7 +45,9 @@ func instalar(p servicio.Preguntas, registro string, sinProbar bool) error {
 		if anterior == nil {
 			return fmt.Errorf("falta %s. Desinstala y vuelve a instalar", r.Config)
 		}
-		fmt.Println("Ya había una instalación: se pone este programa y se conservan la cola y la configuración.")
+		if err := yo.AvisaVersion(p, "la cola y la configuración"); err != nil {
+			return err
+		}
 		if yo.Instalado() {
 			err = errors.Join(yo.Preparar(servicio.Opciones{LeeEventos: runtime.GOOS == "windows"}), yo.Arrancar())
 		} else {

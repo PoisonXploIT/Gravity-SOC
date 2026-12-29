@@ -38,6 +38,7 @@ func NewHandler(o Options) http.Handler {
 
 	mux.HandleFunc("GET /api/v1/health", handleHealth)
 	mux.HandleFunc("POST /api/v1/events", f.exige(db.RoleAgent, handleEvent))
+	mux.HandleFunc("GET /api/v1/avisos", f.exige(db.RoleNotify, avisos))
 	for ruta, h := range map[string]http.HandlerFunc{
 		"/api/v1/stats":             handleStats,
 		"/api/v1/correlations":      handleCorrelations,
@@ -110,6 +111,9 @@ func handleEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	event.Destination.Domain = models.NormalizeDomain(event.Destination.Domain)
+	if delicado[event.EventType] {
+		event.Severity = "medium"
+	}
 	if event.Timestamp.IsZero() {
 		event.Timestamp = time.Now().UTC()
 	}

@@ -1,6 +1,8 @@
 // Interfaz de Gravity SOC. Sin dependencias y sin innerHTML: lo que llega de
 // los equipos vigilados se pinta siempre como texto.
 
+import { creaGuia } from './guia.js';
+
 const $ = id => document.getElementById(id);
 const main = $('contenido');
 const SVG = 'http://www.w3.org/2000/svg';
@@ -99,7 +101,7 @@ function caducada(e) {
 
 function verEntrar() {
   $('cabecera').hidden = true;
-  document.title = 'Entrar en Gravity SOC';
+  titulo = ''; sinRevisar = null; document.title = 'Entrar en Gravity SOC';
   const nombre = h('input', { name: 'usuario', autocomplete: 'username', required: true, autocapitalize: 'none', spellcheck: 'false' });
   main.replaceChildren(h('div', { class: 'entrar' },
     h('div', { class: 'marca' }, document.querySelector('.marca svg').cloneNode(true), 'Gravity SOC'),
@@ -125,7 +127,14 @@ const lineaAlerta = (a, actual) => h('li', {}, h('a', { href: '#/alertas/' + a.i
   h('span', { class: deProgramas(a) ? 'suceso' : 'dominio' }, a.title || a.domain), h('span', { class: 'marcas' }, deProgramas(a) && ESTADOS_ABIERTOS.has(a.status) && estado(...PESO[a.severity]), estado(...ESTADOS[a.status])),
   h('span', { class: 'suave' }, `${equipo(a)}, ${programa(a.process) || 'proceso desconocido'}`), h('span', { class: 'suave' }, fecha(a.last_seen))));
 
-function cuentaAlertas(n) { const c = $('cuenta'); c.hidden = !n; c.textContent = n; c.title = plural(n, 'alerta sin revisar', 'alertas sin revisar'); }
+let sinRevisar = null; // aun no se sabe
+function cuentaAlertas(n) {
+  const c = $('cuenta'); c.hidden = !n; c.textContent = n; c.title = plural(n, 'alerta sin revisar', 'alertas sin revisar');
+  if (sinRevisar !== null && n > sinRevisar) avisa(n - sinRevisar === 1 ? 'Hay una alerta nueva.' : `Hay ${N.format(n - sinRevisar)} alertas nuevas.`);
+  sinRevisar = n; ponTitulo();
+}
+let titulo = '';
+function ponTitulo(t = titulo) { titulo = t; document.title = `${sinRevisar ? `(${sinRevisar}) ` : ''}${t} - Gravity SOC`; }
 
 async function verResumen() {
   const d = await api('resumen');
@@ -135,15 +144,15 @@ async function verResumen() {
     : d.new ? `${plural(d.new, 'alerta', 'alertas')} sin revisar`
       : d.in_progress ? `Nada nuevo. ${plural(d.in_progress, 'alerta', 'alertas')} en curso`
         : mal.length ? 'Sin alertas abiertas, pero falta vigilancia' : 'Sin alertas abiertas';
-  const viejas = d.listas.filter(x => x.vieja), sinListas = !d.listas.some(x => x.dominios);
+  const sinFecha = t => t.startsWith('0001'), viejas = d.listas.filter(x => x.vieja && !sinFecha(x.comprobada)), sinBajar = d.listas.filter(x => sinFecha(x.comprobada) && x.error), sinListas = !d.listas.some(x => x.dominios);
   const cobertura = !d.agents.length ? ['Da de alta el primero en ', h('a', { href: '#/sensores' }, 'Sensores'), ' y aquí verás su actividad.']
     : !mal.length ? [d.agents.length === 1 ? 'El sensor está en línea.' : `Los ${d.agents.length} sensores están en línea.`]
       : [`${d.agents.length - mal.length} de ${d.agents.length} sensores en línea. `, mal.length === 1 ? h('b', {}, mal[0].agent_id) : `${mal.length} sensores`,
         mal.length === 1 ? ' no da señal desde ' : ' no dan señal, el último desde ', fecha(mal.map(a => a.last_seen).sort().at(-1)), '.'];
-  return [
+  return [invitacion(),
     h('div', { class: 'fila-titulo' }, h('div', { class: 'titular' }, h('h1', {}, frase), h('p', {}, cobertura),
       sinListas ? h('p', { class: 'error' }, 'No hay ninguna lista de dominios maliciosos cargada. ', h('a', { href: '#/deteccion' }, 'Ver listas'))
-        : viejas.length > 0 && h('p', { class: 'error' }, `Sin actualizar desde hace más de dos días: ${viejas.map(x => x.nombre).join(', ')}. `, h('a', { href: '#/deteccion' }, 'Ver listas')),
+        : [[viejas, 'Sin actualizar desde hace más de dos días'], [sinBajar, 'No se han podido descargar todavía']].map(([l, que]) => l.length > 0 && h('p', { class: 'error' }, `${que}: ${l.map(x => x.nombre).join(', ')}. `, h('a', { href: '#/deteccion' }, 'Ver listas'))),
       d.almacen.lleno && h('p', { class: 'error' }, 'La base de datos ha llegado a su tope. ', h('a', { href: '#/informes' }, 'Ver el espacio'))),
       d.agents.length > 0 && h('a', { class: 'boton', href: '/api/v1/reports/daily.pdf', download: true }, 'Descargar informe de hoy (PDF)')),
     d.agents.length > 0 && franja(d),
@@ -221,7 +230,7 @@ async function verAlertas(id, p) {
   const ul = h('ul', { class: 'alertas' }, l.alertas.map(a => lineaAlerta(a, a.id === Number(id))));
   const mas = h('button', { type: 'button', hidden: l.total <= l.alertas.length, onclick: async () => {
     const x = await api('alertas?' + new URLSearchParams({ ...f, desde: ul.children.length })).catch(e => { if (!caducada(e)) avisa(e.message); });
-    if (x) { ul.append(...x.alertas.map(a => lineaAlerta(a, a.id === Number(id)))); mas.hidden = !x.alertas.length || ul.children.length >= x.total; }
+    if (x) { toca(); ul.append(...x.alertas.map(a => lineaAlerta(a, a.id === Number(id)))); mas.hidden = !x.alertas.length || ul.children.length >= x.total; }
   } }, 'Ver más alertas');
   const filtrar = c => { location.hash = '#/alertas?' + new URLSearchParams({ ...f, ...c }); };
   return h('div', { class: 'mesa' + (id ? ' con-detalle' : '') },
@@ -321,7 +330,7 @@ async function verEventos(_, p) {
   let ultimo = d.eventos.at(-1)?.id;
   const mas = h('button', { type: 'button', hidden: !d.mas, onclick: async () => {
     mas.disabled = true;
-    try { const x = await api('eventos?' + new URLSearchParams({ ...f, antes: ultimo })); cuerpo.append(...x.eventos.map(filaEvento)); ultimo = x.eventos.at(-1)?.id; mas.hidden = !x.mas; }
+    try { const x = await api('eventos?' + new URLSearchParams({ ...f, antes: ultimo })); toca(); cuerpo.append(...x.eventos.map(filaEvento)); ultimo = x.eventos.at(-1)?.id; mas.hidden = !x.mas; }
     catch (e) { if (!caducada(e)) avisa(e.message); } finally { mas.disabled = false; }
   } }, 'Ver eventos anteriores');
   const hayFiltro = Object.keys(f).length > 0;
@@ -357,8 +366,12 @@ async function verSensores() {
     e.target.disabled = true;
     try { await api('claves/' + encodeURIComponent(n), { metodo: 'DELETE' }); avisa(`Clave de «${n}» anulada.`); pinta(); } catch (x) { if (!caducada(x)) avisa(x.message); e.target.disabled = false; }
   } }, 'Anular clave');
-  const [form, error] = formulario({}, [campo('Nombre del equipo, sin espacios ni acentos', h('input', { name: 'nombre', required: true, pattern: '[A-Za-z0-9][A-Za-z0-9._\\-]{0,63}', placeholder: 'pc-oficina', autocapitalize: 'none', spellcheck: 'false' })),
-    campo('Para qué', lista('tipo', 'agente', [['agente', 'Enviar eventos (sensor)'], ['lectura', 'Solo consultar (panel)']])), h('button', { class: 'principal' }, 'Crear clave')],
+  const nombre = h('input', { name: 'nombre', required: true, maxlength: 64, autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false',
+    oninput: () => { const v = nombre.value.normalize('NFD').replace(/\p{M}/gu, '').replace(/\s+/g, '-').replace(/[^A-Za-z0-9._-]/g, '').replace(/^[._-]+/, ''); if (v !== nombre.value) nombre.value = v; } });
+  const para = lista('tipo', 'agente', [['agente', 'Vigilar un equipo (sensor)'], ['avisos', 'Avisos en mi PC (Windows)'], ['lectura', 'Solo consultar (panel)']]);
+  const casilla = campo('', nombre), nombra = () => { const [t, e] = { agente: ['Nombre del equipo que quieres vigilar', 'pc-oficina'], avisos: ['Nombre para estos avisos', 'avisos-mi-pc'], lectura: ['Nombre del panel', 'panel'] }[para.value]; casilla.firstChild.textContent = t; nombre.placeholder = e; };
+  para.addEventListener('change', nombra); nombra();
+  const [form, error] = formulario({}, [casilla, campo('Para qué', para), h('button', { class: 'principal' }, 'Crear clave')],
   async (x, f) => { const r = await api('claves', { metodo: 'POST', cuerpo: x }); f.reset(); await pinta(); document.getElementById('nueva').replaceChildren(claveNueva(r, x.tipo)); document.getElementById('nueva').scrollIntoView({ block: 'nearest' }); });
   zona.id = 'nueva';
   const claveTexto = x => x.key === 'activa' ? ['Activa desde ', fecha(x.key_since)] : x.key === 'anulada' ? ['Anulada ', fecha(x.key_since)] : 'Usa la clave maestra';
@@ -367,12 +380,12 @@ async function verSensores() {
     d.sensores.length ? h('div', { class: 'tabla' }, h('table', {}, h('thead', {}, h('tr', {}, ['Sensor', 'Estado', 'Última señal', 'Equipo', 'Clave', ''].map(x => h('th', { scope: 'col' }, x)))),
       h('tbody', {}, d.sensores.map(x => h('tr', {}, h('td', {}, x.status === 'waiting' ? x.agent_id : h('a', { href: '#/eventos?sensor=' + encodeURIComponent(x.agent_id) }, x.agent_id)), h('td', {}, estado(...SENSOR[x.status])),
         h('td', { 'data-t': x.status !== 'waiting' && 'Señal' }, x.status === 'waiting' ? '' : fecha(x.last_seen)), h('td', {}, [x.hostname, { windows: 'Windows', linux: 'Linux' }[x.os] || x.os].filter(Boolean).join(', ')), h('td', { 'data-t': 'Clave:' }, claveTexto(x)), h('td', {}, x.key === 'activa' && anula(x.agent_id, 'El sensor'))))))) : h('div', { class: 'vacio' }, h('b', {}, 'Todavía no hay sensores'), h('p', {}, 'Crea una clave para el primer equipo. Te daré los datos que hay que poner en su agente.')),
-    d.lectores.length > 0 && h('section', { class: 'explica' }, h('h2', {}, 'Paneles con acceso de solo lectura'), h('ul', { class: 'alertas' }, d.lectores.map(x => h('li', { class: 'fila-titulo' }, h('span', {}, x.name, ' ', h('span', { class: 'suave' }, x.last_used ? ['usada ', fecha(x.last_used)] : 'sin usar')), anula(x.name, 'El panel')))))];
+    d.lectores.length > 0 && h('section', { class: 'explica' }, h('h2', {}, 'Otros accesos'), h('ul', { class: 'alertas' }, d.lectores.map(x => h('li', { class: 'fila-titulo' }, h('span', {}, x.name, ' ', h('span', { class: 'suave' }, x.role === 'avisos' ? 'Avisos, ' : 'Panel, ', x.last_used ? ['visto ', fecha(x.last_used)] : 'sin usar')), anula(x.name, x.role === 'avisos' ? 'El programa de avisos' : 'El panel')))))];
 }
 
 function claveNueva(r, para) {
-  const lineas = para === 'agente' ? [`GRAVITY_SERVER_URL=${location.origin}/api/v1/events`, r.huella && `GRAVITY_SERVER_FINGERPRINT=${r.huella}`, `GRAVITY_API_KEY=${r.clave}`].filter(Boolean).join('\n') : r.clave;
-  return h('section', { class: 'caja resalta' }, h('h2', {}, `Clave de «${r.nombre}» creada`), h('p', {}, para === 'agente' ? ['Instala el agente en ese equipo y pega estos datos cuando los pida. ', /^(127\.|localhost)/.test(location.hostname) && 'Esta dirección solo sirve en este mismo equipo. '] : 'Envíala en la cabecera X-API-Key. ', h('b', {}, 'La clave no se vuelve a mostrar.')),
+  const lineas = para !== 'lectura' ? [`GRAVITY_SERVER_URL=${location.origin}/api/v1/events`, r.huella && `GRAVITY_SERVER_FINGERPRINT=${r.huella}`, `GRAVITY_API_KEY=${r.clave}`].filter(Boolean).join('\n') : r.clave;
+  return h('section', { class: 'caja resalta' }, h('h2', {}, `Clave de «${r.nombre}» creada`), h('p', {}, para === 'agente' ? ['Instala el agente en ese equipo y pega estos datos cuando los pida. ', /^(127\.|localhost)/.test(location.hostname) && 'Esta dirección solo sirve en este mismo equipo. '] : para === 'avisos' ? ['Pulsa Copiar y abre ', h('code', {}, 'gravity-avisos.exe'), ', que viene en el paquete de Windows. Leerá estos datos él solo. '] : 'Envíala en la cabecera X-API-Key. ', h('b', {}, 'La clave no se vuelve a mostrar.')),
     h('pre', { class: 'secreto' }, lineas), h('div', { class: 'acciones' }, h('button', { type: 'button', class: 'principal', onclick: () => copia(lineas, 'Datos') }, 'Copiar'), h('button', { type: 'button', onclick: e => e.target.closest('.caja').remove() }, 'Ya la he guardado')));
 }
 
@@ -441,42 +454,100 @@ async function verInformes() {
         h('p', { class: 'explica suave' }, `Modo ${a.modo}. `, a.modo === 'personal' ? ['Para guardar el máximo, arranca el servidor con ', h('code', {}, 'GRAVITY_MODE=empresa'), '.'] : ['Para ocupar poco, arranca el servidor con ', h('code', {}, 'GRAVITY_MODE=personal'), '.'])))];
 }
 
+/* ---------- guia ---------- */
+
+const guia = creaGuia({ h, alAcabar: () => pinta() });
+function invitacion() {
+  if (guia.visto()) return null;
+  const caja = h('aside', { class: 'invitacion' }, h('p', {}, h('b', {}, '¿Es tu primera vez en Gravity?'), ' Un recorrido de dos minutos te enseña qué mirar y qué hacer si salta algo.'),
+    h('div', { class: 'acciones' }, h('button', { type: 'button', class: 'principal', onclick: () => guia.recorre() }, 'Hacer el recorrido'), h('button', { type: 'button', onclick: () => { guia.apunta(); caja.remove(); } }, 'No, gracias')));
+  return caja;
+}
+
 /* ---------- rutas ---------- */
 
-const PANTALLAS = { resumen: ['Resumen', verResumen], alertas: ['Alertas', verAlertas], eventos: ['Eventos', verEventos], sensores: ['Sensores', verSensores], deteccion: ['Detección', verDeteccion], informes: ['Informes', verInformes], cuenta: ['Cambiar contraseña', verCuenta] };
+const PANTALLAS = { resumen: ['Resumen', verResumen], alertas: ['Alertas', verAlertas], eventos: ['Eventos', verEventos], sensores: ['Sensores', verSensores], deteccion: ['Detección', verDeteccion], informes: ['Informes', verInformes], guia: ['Guía', () => guia.ver()], cuenta: ['Cambiar contraseña', verCuenta] };
 let turno = 0, anterior = '';
+let pintando = false; // se esta abriendo una pantalla
+let tocado = false; // hay algo a medias en la pantalla: no se cambia por debajo
+const toca = () => { tocado = true; };
+const texto = el => [...el.childNodes].map(x => new XMLSerializer().serializeToString(x)).join('').replace(/ (id|for)="c[a-z0-9]+"/g, '');
 
-async function pinta() {
+// callado: es un refresco, no lo ha pedido nadie. Si falla, se queda lo que hay.
+async function pinta(callado) {
+  callado = callado === true;
+  if (callado && pintando) return;
   if (!usuario) return verEntrar();
   const [ruta, consulta] = location.hash.slice(2).split('?');
   const [nombre, id] = ruta.split('/');
   if (!PANTALLAS[nombre]) return location.replace('#/resumen');
-  const [titulo, ver] = PANTALLAS[nombre], mio = ++turno;
-  $('cabecera').hidden = false; $('usuario').textContent = usuario; $('menu').open = false;
-  document.title = titulo + ' - Gravity SOC';
+  const [nombrePantalla, ver] = PANTALLAS[nombre], mio = ++turno;
+  if (!callado) $('menu').open = false;
+  $('cabecera').hidden = false; $('usuario').textContent = usuario;
+  ponTitulo(nombrePantalla);
   for (const a of document.querySelectorAll('nav a')) a.getAttribute('href') === '#/' + nombre ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
   let vista;
-  try { vista = await ver(id, new URLSearchParams(consulta)); }
+  if (!callado) pintando = true;
+  try { vista = await ver(id, new URLSearchParams(consulta)); conexion(true); }
   catch (e) {
     if (caducada(e)) return;
+    if (e.codigo === 0) conexion(false);
+    if (callado) return;
     vista = h('div', { class: 'vacio' }, h('b', {}, 'No se ha podido cargar'), h('p', {}, e.message), h('div', {}, h('button', { type: 'button', onclick: pinta }, 'Volver a intentarlo')));
   }
+  finally { if (!callado && mio === turno) pintando = false; }
   if (mio !== turno || !usuario) return; // ya se ha pedido otra pantalla
-  if (vista) main.replaceChildren(...[vista].flat(Infinity).filter(Boolean));
+  if (callado && !quieto()) return; // ha empezado a hacer algo mientras se pedia
+  const nueva = h('div', {}, vista);
+  if (callado && texto(nueva) === texto(main)) return;
+  const pulsables = () => [...main.querySelectorAll('a, button, select, svg[tabindex]')], foco = pulsables().indexOf(document.activeElement);
+  main.replaceChildren(...nueva.childNodes);
+  if (callado) { if (foco >= 0) pulsables()[foco]?.focus({ preventScroll: true }); return; }
+  tocado = false;
   if (anterior && anterior !== nombre + (id || '')) { main.focus({ preventScroll: true }); if (nombre !== 'alertas' || innerWidth < 901) scrollTo(0, 0); }
   anterior = nombre + (id || '');
 }
 
-async function actualizaCuenta() { try { cuentaAlertas((await api('alertas?estado=nueva')).total); } catch (e) { caducada(e); } }
+async function actualizaCuenta() { try { cuentaAlertas((await api('alertas?estado=nueva')).total); conexion(true); } catch (e) { if (!caducada(e) && e.codigo === 0) conexion(false); } }
 
-addEventListener('hashchange', pinta);
+addEventListener('hashchange', () => pinta());
+
+/* ---------- en directo ---------- */
+
+// Cada pantalla se pone al dia sola, sin F5, mientras nadie este haciendo algo en ella
+const RITMO = { sensores: 5, eventos: 10, alertas: 10, resumen: 15, informes: 30, deteccion: 30 };
+let pausa = false, conectado = true, ultimoRefresco = 0, ultimaCuenta = 0;
+
+function quieto() {
+  const a = document.activeElement;
+  return !tocado && !guia.recorriendo() && !getSelection().toString() && !$('nueva')?.childElementCount
+    && !(main.contains(a) && a.matches('input, select, textarea, .carril svg'))
+    && !main.querySelector('.ficha, details[open], .carril svg:hover')
+    && !(location.hash.startsWith('#/eventos') && scrollY > 200); // esta leyendo mas abajo
+}
+function conexion(bien) { conectado = bien; pintaDirecto(); }
+function pintaDirecto() {
+  const b = $('directo');
+  b.dataset.estado = pausa ? 'pausa' : conectado ? 'directo' : 'corte';
+  b.lastChild.textContent = pausa ? 'En pausa' : conectado ? 'En directo' : 'Sin conexión';
+  b.title = pausa ? 'Las pantallas no se actualizan. Pulsa para seguir.' : conectado ? 'Las pantallas se actualizan solas. Pulsa para pausar.' : 'El servidor no responde. Se vuelve a intentar solo.';
+  b.setAttribute('aria-pressed', pausa);
+}
+$('directo').onclick = () => { pausa = !pausa; pintaDirecto(); if (!pausa) pinta(true); };
+main.addEventListener('input', e => { if (e.target.closest('form')) toca(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) ultimoRefresco = 0; }); // al volver a la pestana, enseguida
 setInterval(() => {
-  if (!usuario || document.hidden) return;
-  // El resumen se refresca solo, salvo que alguien lo este recorriendo
-  if (location.hash.startsWith('#/resumen') && !main.contains(document.activeElement.closest?.('svg, a')) && !main.querySelector('.carril svg:hover')) pinta(); else actualizaCuenta();
-}, 30000);
+  const ahora = Date.now() / 1000;
+  if (!usuario) return;
+  // Con la pestana oculta solo se mira si hay alertas, para el titulo
+  if (ahora - ultimaCuenta >= (document.hidden ? 30 : 15)) { ultimaCuenta = ahora; actualizaCuenta(); }
+  const cada = RITMO[location.hash.slice(2).split(/[/?]/)[0]];
+  if (document.hidden || pausa || !cada || ahora - ultimoRefresco < cada || !quieto()) return;
+  ultimoRefresco = ahora; pinta(true);
+}, 1000);
 document.addEventListener('click', e => { if (!$('menu').contains(e.target)) $('menu').open = false; });
 $('salir').onclick = async () => { try { await api('salir', { metodo: 'POST' }); } catch (e) { if (e.codigo !== 401) return avisa(e.message); } usuario = null; anterior = ''; pinta(); };
+$('recorrido').onclick = () => { $('menu').open = false; guia.recorre(); };
 $('tema').value = document.documentElement.dataset.theme || '';
 $('tema').onchange = e => {
   const t = e.target.value;

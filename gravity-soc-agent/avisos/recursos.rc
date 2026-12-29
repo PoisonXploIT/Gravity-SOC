@@ -1,0 +1,29 @@
+// Icono, manifiesto y datos del programa. Tras cambiarlos, desde esta carpeta:
+//   x86_64-w64-mingw32-windres -O coff -o rsrc_windows_amd64.syso recursos.rc
+#pragma code_page(65001)
+1 ICON "gravity.ico"
+1 24 "gravity-avisos.manifest"
+1 VERSIONINFO
+FILEVERSION 3,0,0,0
+PRODUCTVERSION 3,0,0,0
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "0c0a04b0"
+    BEGIN
+      VALUE "FileDescription", "Gravity SOC"
+      VALUE "ProductName", "Gravity SOC"
+      VALUE "InternalName", "gravity-avisos"
+      VALUE "OriginalFilename", "gravity-avisos.exe"
+      VALUE "FileVersion", "3.0"
+      VALUE "ProductVersion", "3.0"
+      VALUE "LegalCopyright", "Licencia MIT"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0c0a, 1200
+  END
+END

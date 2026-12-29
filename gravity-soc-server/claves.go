@@ -17,6 +17,7 @@ const ayuda = `Uso:
   gravity-server                              arranca el servidor
   gravity-server clave crear agente NOMBRE    clave para que un equipo envie eventos
   gravity-server clave crear lectura NOMBRE   clave para consultar la API
+  gravity-server clave crear avisos NOMBRE    clave para el programa de avisos de Windows
   gravity-server clave lista                  claves dadas de alta
   gravity-server clave anular NOMBRE          deja de servir al momento
   gravity-server usuario crear NOMBRE         usuario para la interfaz web

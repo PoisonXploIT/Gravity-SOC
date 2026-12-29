@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -55,5 +56,42 @@ func TestAltasNoValidas(t *testing.T) {
 	}
 	if RevokeKey("no-existe") == nil {
 		t.Error("anula algo que no existe")
+	}
+}
+
+// Una actualizacion no puede dejar fuera a los agentes que ya estan dados de alta
+func TestLasClavesSiguenValiendoAlActualizar(t *testing.T) {
+	ruta := filepath.Join(t.TempDir(), "vieja.db")
+	vieja, err := sql.Open("sqlite", ruta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migraciones[:7] {
+		if _, err := vieja.Exec(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := vieja.Exec(`INSERT INTO api_keys (name, role, hash, created_at) VALUES ('pc', 'agente', ?, 'x'), ('otra', 'lectura', 'y', 'x');
+		UPDATE api_keys SET revoked_at = 'x' WHERE name = 'otra';
+		INSERT INTO activity VALUES ('2030-01-01', 'pc', 'process_access', 'a', 48, 48), ('2030-01-01', 'pi', 'dns_alert', '', 2, 2);
+		PRAGMA user_version = 7;`, hashClave("la-de-siempre")); err != nil {
+		t.Fatal(err)
+	}
+	vieja.Close()
+
+	InitDB(ruta)
+	t.Cleanup(func() { DB.Close() })
+	if k, err := FindKey("la-de-siempre"); err != nil || k.Name != "pc" || k.Role != RoleAgent {
+		t.Errorf("la clave del agente no sirve: %+v %v", k, err)
+	}
+	if _, err := CreateKey("avisos", RoleNotify); err != nil {
+		t.Errorf("clave de avisos: %v", err)
+	}
+	if _, err := CreateKey("pc", RoleAgent); err == nil {
+		t.Error("deja repetir un nombre activo")
+	}
+	var graves int
+	if err := DB.QueryRow(`SELECT SUM(severe) FROM activity`).Scan(&graves); err != nil || graves != 2 {
+		t.Errorf("graves = %d, %v; se esperaban solo los 2 del sensor de red", graves, err)
 	}
 }

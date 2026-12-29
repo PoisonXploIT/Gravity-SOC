@@ -50,7 +50,9 @@ func instalar(p servicio.Preguntas, modo string, red bool, puerto int, usuario s
 		if anterior == nil {
 			return fmt.Errorf("falta %s. Desinstala y vuelve a instalar", r.Config)
 		}
-		fmt.Println("Ya había una instalación: se pone este programa y se conservan los datos y la configuración.")
+		if err := yo.AvisaVersion(p, "los datos y la configuración"); err != nil {
+			return err
+		}
 		if err := yo.Preparar(servicio.Opciones{Puerto: puertoAbierto(anterior["GRAVITY_PORT"])}); err != nil {
 			return err
 		}

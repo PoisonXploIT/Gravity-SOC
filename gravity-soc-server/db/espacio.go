@@ -147,8 +147,9 @@ func InsertEvent(e models.Event) error {
 /* ---------- borrar ---------- */
 
 // ligero es lo que ocupa poco y hace falta mas tiempo: el repaso de las listas
-// mira los dominios de los ultimos 7 dias
-const ligero = `(event_type IN ('network_dns', 'network_connection', 'dns_alert') OR severity IN ('high', 'critical'))`
+// mira los dominios de los ultimos 7 dias, y lo raro conviene poder revisarlo
+const ligero = `(event_type IN ('network_dns', 'network_connection', 'dns_alert', 'create_remote_thread', 'driver_load', 'process_tampering', 'wmi_persistence')
+	OR severity IN ('high', 'critical'))`
 
 const porTanda = 2000 // se borra poco a poco para no parar la entrada de eventos
 

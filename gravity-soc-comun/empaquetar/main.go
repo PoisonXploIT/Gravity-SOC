@@ -74,14 +74,21 @@ func empaquetar(version, salida string) error {
 	for _, s := range sistemas {
 		windows := s.so == "windows"
 		var l []fichero
-		for _, m := range []string{"server", "agent"} {
-			nombre := "gravity-" + m
+		programas := []string{"server", "agent"}
+		if windows {
+			programas = append(programas, "avisos")
+		}
+		for _, m := range programas {
+			nombre, modulo, paquete, opciones := "gravity-"+m, m, ".", "-s -w -X gravity-soc-comun/servicio.Version="+version
+			if m == "avisos" { // es una ventana, no una orden de consola
+				modulo, paquete, opciones = "agent", "./avisos", opciones+" -H windowsgui"
+			}
 			if windows {
 				nombre += ".exe"
 			}
 			ruta := filepath.Join(tmp, s.nombre+"-"+nombre)
-			c := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w -X gravity-soc-comun/servicio.Version="+version, "-o", ruta, ".")
-			c.Dir = filepath.Join("..", "gravity-soc-"+m)
+			c := exec.Command("go", "build", "-trimpath", "-ldflags", opciones, "-o", ruta, paquete)
+			c.Dir = filepath.Join("..", "gravity-soc-"+modulo)
 			c.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+s.so, "GOARCH="+s.arq, "GOARM=6")
 			c.Stdout, c.Stderr = os.Stdout, os.Stderr
 			if err := c.Run(); err != nil {

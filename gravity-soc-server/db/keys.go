@@ -18,7 +18,8 @@ type Role string
 const (
 	RoleAgent  Role = "agente"  // solo enviar eventos, y solo en su nombre
 	RoleReader Role = "lectura" // solo consultar
-	RoleMaster Role = "maestra" // GRAVITY_API_KEY: las dos cosas
+	RoleNotify Role = "avisos"  // solo saber si hay alertas sin revisar
+	RoleMaster Role = "maestra" // GRAVITY_API_KEY: todo lo anterior
 )
 
 // Key es una clave dada de alta. La clave en si no se guarda.
@@ -53,8 +54,8 @@ func CreateKey(nombre string, rol Role) (string, error) {
 	if !nombreValido.MatchString(nombre) {
 		return "", InvalidKey("Ese nombre no vale: usa letras sin acento, números, punto, guion o _, sin espacios y 64 como mucho.")
 	}
-	if rol != RoleAgent && rol != RoleReader {
-		return "", InvalidKey("El tipo de clave tiene que ser agente o lectura.")
+	if rol != RoleAgent && rol != RoleReader && rol != RoleNotify {
+		return "", InvalidKey("El tipo de clave tiene que ser agente, lectura o avisos.")
 	}
 	var n int
 	if err := DB.QueryRow(`SELECT COUNT(*) FROM api_keys WHERE name = ? AND revoked_at = ''`, nombre).Scan(&n); err != nil {

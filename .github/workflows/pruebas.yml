@@ -68,6 +68,7 @@ jobs:
               (cd "gravity-soc-$m" && GOOS=${t%/*} GOARCH=${t#*/} go build -o /dev/null .)
             done
           done
+          cd gravity-soc-agent && GOOS=windows GOARCH=amd64 go build -o /dev/null ./avisos
 
   instalador:
     name: Instalar y quitar en ${{ matrix.os }}
@@ -123,6 +124,7 @@ jobs:
           cd ../dist && sha256sum -c SHA256SUMS.txt
           tar xzf gravity-soc-0.0.0-prueba-linux-x64.tar.gz
           gravity-soc-0.0.0-prueba-linux-x64/gravity-server version | grep -F 0.0.0-prueba
+          unzip -l gravity-soc-0.0.0-prueba-windows-x64.zip | grep -F gravity-avisos.exe
       - name: Imagen de Docker
         run: |
           docker build -t gravity .
